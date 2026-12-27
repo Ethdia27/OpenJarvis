@@ -1066,6 +1066,15 @@ def test_macos_voice_uses_the_system_voice_when_one_is_missing(say):
     assert "Eddy (English (UK))" in backend.available_voices()
 
 
+def test_macos_default_voice_is_jamie_once_downloaded(say):
+    from openjarvis.speech.macos_tts import MacOSTTSBackend
+
+    backend = MacOSTTSBackend()
+    assert backend.synthesize("hi", voice_id="Jamie").voice_id == "Daniel (Enhanced)"
+    backend._voices = [*backend.available_voices(), "Jamie (Premium)"]
+    assert backend.synthesize("hi", voice_id="Jamie").voice_id == "Jamie (Premium)"
+
+
 def test_macos_voice_is_only_offered_on_a_mac(monkeypatch):
     from openjarvis.speech import macos_tts
 
@@ -1084,7 +1093,7 @@ def test_mac_without_kokoro_speaks_with_its_own_voice(monkeypatch):
     monkeypatch.setattr(macos_tts.MacOSTTSBackend, "health", lambda self: True)
     backend = get_tts_backend("kokoro", attempted={"kokoro"})
     assert backend.backend_id == "macos_say"
-    assert default_voice_for(backend.backend_id) == "Daniel"
+    assert default_voice_for(backend.backend_id) == "Jamie"
 
 
 # ---------------------------------------------------------------------------

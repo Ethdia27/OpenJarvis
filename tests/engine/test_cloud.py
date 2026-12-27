@@ -420,6 +420,62 @@ class TestOpenAIUnsupportedTemperatureRetry:
         assert "temperature" in calls[0]
         assert "temperature" not in calls[1]
 
+    @pytest.mark.parametrize("free", [True, False])
+    def test_free_openrouter_model_falls_back_to_free_models_only(
+        self, monkeypatch: pytest.MonkeyPatch, free: bool
+    ) -> None:
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        engine = CloudEngine()
+        client = engine._openrouter_client = mock.MagicMock()
+        client.with_options.return_value = client
+        create = client.chat.completions.create
+        create.return_value = self._fake_resp()
+
+        engine.generate(
+            [Message(role=Role.USER, content="Hi")],
+            model="openrouter/some/model" + (":free" if free else ""),
+            max_tokens=100,
+        )
+        sent = create.call_args.kwargs
+        if free:
+            assert sent["model"] == "some/model:free"
+            assert sent["extra_body"] == {"models": ["openrouter/free"]}
+            assert sent["max_tokens"] > 1000
+            client.with_options.assert_called_once_with(max_retries=0)
+        else:
+            assert "extra_body" not in sent
+            assert sent["max_tokens"] == 100
+
+    def test_busy_free_model_is_asked_only_once(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Including through the process-wide retry patch of the hybrid agents."""
+        import httpx
+        import openai
+
+        from openjarvis.agents.hybrid._openai_retry import patch_openai_globally
+
+        patch_openai_globally()
+        requests = []
+
+        def busy(request):
+            requests.append(request)
+            return httpx.Response(429, json={"error": {"message": "busy"}})
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+        engine = CloudEngine()
+        engine._openrouter_client = openai.OpenAI(
+            base_url="https://openrouter.ai/api/v1",
+            api_key="sk-or-test",
+            http_client=httpx.Client(transport=httpx.MockTransport(busy)),
+        )
+        with pytest.raises(openai.RateLimitError):
+            engine.generate(
+                [Message(role=Role.USER, content="Hi")],
+                model="openrouter/some/model:free",
+            )
+        assert len(requests) == 1
+
     def test_generate_openrouter_retries_without_temperature(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -781,6 +837,7 @@ class TestOpenAICompatGatewayToolCallShape:
             model=model.split("/", 1)[1],
         )
         fake_client = mock.MagicMock()
+        fake_client.with_options.return_value = fake_client
         fake_client.chat.completions.create.return_value = fake_resp
 
         EngineRegistry.register_value("cloud", CloudEngine)

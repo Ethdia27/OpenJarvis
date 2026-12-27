@@ -256,8 +256,11 @@ def _wrap_create(orig: Callable[..., Any]) -> Callable[..., Any]:
             assert local_last_exc is not None
             raise local_last_exc
 
+        # A client built with fewer retries asked for that explicitly.
+        allowed = getattr(client, "max_retries", None)
+        retries = min(_MAX_RETRIES, allowed if isinstance(allowed, int) else 99)
         last_exc: Optional[BaseException] = None
-        for attempt in range(_MAX_RETRIES + 1):
+        for attempt in range(retries + 1):
             try:
                 with _SEM:
                     return orig(self, *args, **kwargs)
@@ -265,7 +268,7 @@ def _wrap_create(orig: Callable[..., Any]) -> Callable[..., Any]:
                 if not _is_retryable(exc):
                     raise
                 last_exc = exc
-                if attempt >= _MAX_RETRIES:
+                if attempt >= retries:
                     break
                 delay = _sleep_for(attempt, exc)
                 # Stderr, not stdout: heartbeat / progress lines must
@@ -274,7 +277,7 @@ def _wrap_create(orig: Callable[..., Any]) -> Callable[..., Any]:
                     import sys
 
                     print(
-                        f"[openai-retry] attempt {attempt + 1}/{_MAX_RETRIES} "
+                        f"[openai-retry] attempt {attempt + 1}/{retries} "
                         f"{type(exc).__name__}: {str(exc)[:120]} — "
                         f"sleeping {delay:.1f}s",
                         file=sys.stderr,

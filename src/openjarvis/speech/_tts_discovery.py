@@ -31,7 +31,7 @@ LOCAL_TTS_BACKENDS = ("kokoro", "macos_say")
 # use that backend's own default rather than passing an unrecognized ID through.
 BACKEND_DEFAULT_VOICE = {
     "kokoro": "bm_george",  # British male
-    "macos_say": "Daniel",  # British male; the system voice if not installed
+    "macos_say": "Jamie",  # British male; Daniel unless downloaded
     "openai_tts": "onyx",  # deepest OpenAI preset
     "cartesia": "",  # no safe static default; let Cartesia choose
     "elevenlabs": _ELEVENLABS_VOICE_ID,

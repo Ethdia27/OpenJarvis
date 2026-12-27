@@ -27,14 +27,18 @@ go straight to the model, so web search and other tools are not used for them.
 
 **Spoken answers on macOS** — voice output now works on a Mac with nothing to
 install, through the system's own voices (`tts_backend = "macos_say"`). It is
-tried after Kokoro and before any paid service, and uses the Daniel voice, in
-its enhanced version when that has been downloaded. The quick panel closes once
+tried after Kokoro and before any paid service, and uses a British voice:
+Jamie when that has been downloaded, otherwise Daniel. The quick panel closes once
 an answer has been read out, unless you are using it or have a draft to review.
 
 **Natural voices through OpenRouter** — `jarvis config set speech.tts_backend
 openrouter` speaks answers with a natural British voice, using the OpenRouter key
 you chat with. Each spoken answer is sent to OpenRouter and billed, so it is
 never chosen automatically. If it fails, the server speaks with a local voice.
+
+**Free OpenRouter models keep answering** — when a `:free` model is busy, the
+request moves to another free model instead of failing. Running out of credit or
+reaching a usage limit is now explained in one plain sentence.
 
 **Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
 app, installs it, and hands over a hosted model and its key. The desktop app can

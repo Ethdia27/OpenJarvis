@@ -36,14 +36,17 @@ class MacOSTTSBackend(TTSBackend):
         """Return the best installed version of *name*, or "" for the default.
 
         ``say`` fails outright on a voice that is not installed, and the user
-        may have downloaded a better-sounding version of the same voice.
+        may have downloaded a better-sounding version of the same voice. Jamie
+        is the most natural British voice, but only as a download, so Daniel,
+        which most Macs have, stands in.
         """
         if not name:
             return ""
         installed = self.available_voices()
-        for candidate in (f"{name} (Premium)", f"{name} (Enhanced)", name):
-            if candidate in installed:
-                return candidate
+        for voice in (name, "Daniel") if name == "Jamie" else (name,):
+            for candidate in (f"{voice} (Premium)", f"{voice} (Enhanced)", voice):
+                if candidate in installed:
+                    return candidate
         return ""
 
     def synthesize(

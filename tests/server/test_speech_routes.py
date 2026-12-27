@@ -309,7 +309,7 @@ def test_failed_hosted_voice_falls_back_to_a_local_one_only(
     response = client.post("/v1/speech/synthesize", json={"text": "Hallo"})
 
     assert response.content == b"RIFFlocal"
-    assert local.synthesize.call_args.kwargs["voice_id"] == "Daniel"
+    assert local.synthesize.call_args.kwargs["voice_id"] == "Jamie"
 
     # With no local voice the request fails; it never tries another service.
     local.health.return_value = False

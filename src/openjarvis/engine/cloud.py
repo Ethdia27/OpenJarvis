@@ -126,6 +126,7 @@ _DEEPSEEK_MODELS = [
 # OpenRouter models — prefixed with "openrouter/" so they can be identified
 _OPENROUTER_POPULAR = [
     "openrouter/auto",
+    "openrouter/google/gemma-4-31b-it:free",
     "openrouter/openai/gpt-4o",
     "openrouter/anthropic/claude-sonnet-4.5",
     "openrouter/google/gemini-2.5-pro",
@@ -283,6 +284,29 @@ def _is_unsupported_temperature_error(exc: Exception) -> bool:
         or "unsupported parameter" in message
         or "is not supported" in message
     )
+
+
+# Longer than the usual limit: a free model may think before it answers, and
+# without room for both the answer comes back empty.
+_FREE_MODEL_MIN_TOKENS = 4096
+
+
+def _prepare_openrouter_free(client: Any, create_kwargs: Dict[str, Any]) -> Any:
+    """Adapt a request to a free OpenRouter model; return the client to use.
+
+    When the model's provider is busy, ``openrouter/free`` picks another free
+    model that supports the request, so the fallback never costs anything.
+    Failed attempts count towards the small daily allowance, so none are retried.
+    """
+    if not create_kwargs["model"].endswith(":free"):
+        return client
+    create_kwargs["max_tokens"] = max(
+        create_kwargs["max_tokens"], _FREE_MODEL_MIN_TOKENS
+    )
+    extra_body = dict(create_kwargs.get("extra_body") or {})
+    extra_body.setdefault("models", ["openrouter/free"])
+    create_kwargs["extra_body"] = extra_body
+    return client.with_options(max_retries=0)
 
 
 def _chat_completion_with_temperature_retry(
@@ -1103,10 +1127,9 @@ class CloudEngine(InferenceEngine):
         tool_choice = kwargs.pop("tool_choice", None)
         if tool_choice is not None:
             create_kwargs["tool_choice"] = tool_choice
+        client = _prepare_openrouter_free(self._openrouter_client, create_kwargs)
         t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
         elapsed = time.monotonic() - t0
         choice = _first_choice_or_raise(resp, provider="OpenRouter", model=actual_model)
         usage = resp.usage
@@ -1716,9 +1739,8 @@ class CloudEngine(InferenceEngine):
         tool_choice = kwargs.pop("tool_choice", None)
         if tool_choice is not None:
             create_kwargs["tool_choice"] = tool_choice
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
+        client = _prepare_openrouter_free(self._openrouter_client, create_kwargs)
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
         for chunk in resp:
             delta = chunk.choices[0].delta if chunk.choices else None
             if delta and delta.content:
@@ -1851,6 +1873,7 @@ class CloudEngine(InferenceEngine):
                 "stream": True,
                 **kwargs,
             }
+            client = _prepare_openrouter_free(client, create_kwargs)
         elif _is_atlascloud_model(model):
             client = self._atlascloud_client
             if client is None:

@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server.engine_errors import plain_engine_error
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
     ChatCompletionChunk,
@@ -834,7 +835,8 @@ async def _handle_agent_stream(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"Sorry, an error occurred: {exc}",
+                            content=plain_engine_error(exc)
+                            or f"Sorry, an error occurred: {exc}",
                         ),
                         finish_reason="stop",
                     )
@@ -980,7 +982,11 @@ async def _handle_stream_tools(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
+                            content="\n\n"
+                            + (
+                                plain_engine_error(exc)
+                                or f"Error during generation: {exc}"
+                            ),
                         ),
                         finish_reason="stop",
                     )
@@ -1148,7 +1154,11 @@ async def _handle_stream(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
+                            content="\n\n"
+                            + (
+                                plain_engine_error(exc)
+                                or f"Error during generation: {exc}"
+                            ),
                         ),
                         finish_reason="stop",
                     )
