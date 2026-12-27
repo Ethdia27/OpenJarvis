@@ -62,3 +62,22 @@ def test_server_model_keeps_explicit_cli_model() -> None:
     )
 
     assert model == "explicit-model"
+
+
+def test_server_keeps_openrouter_model_missing_from_builtin_list() -> None:
+    cfg = JarvisConfig()
+    cfg.server.model = ""
+    cfg.intelligence.default_model = "openrouter/some-lab/new-model"
+
+    def resolve(models: list[str]) -> str:
+        return _resolve_server_model(
+            None,
+            config=cfg,
+            engine_name="cloud",
+            engine=_FakeEngine(models),
+            all_models={"cloud": models},
+        )
+
+    assert resolve(["openrouter/auto"]) == "openrouter/some-lab/new-model"
+    # Without an OpenRouter key none are listed, so it stays unreachable.
+    assert resolve(["qwen3.5:9b"]) == "qwen3.5:9b"

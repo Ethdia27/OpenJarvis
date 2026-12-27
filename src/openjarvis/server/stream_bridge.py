@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from openjarvis.agents._stubs import AgentContext, BaseAgent
 from openjarvis.core.events import Event, EventBus, EventType
 from openjarvis.engine._base import looks_like_context_length_error
+from openjarvis.server.engine_errors import plain_engine_error
 from openjarvis.server.models import (
     ChatCompletionChunk,
     ChatCompletionRequest,
@@ -210,6 +211,8 @@ class AgentStreamBridge:
                         "The input is too long for the model's context window. "
                         "Please try a shorter message."
                     )
+                elif plain := plain_engine_error(exc):
+                    error_content = plain
                 elif "400" in error_str:
                     error_content = f"The model returned an error: {error_str}"
                 else:

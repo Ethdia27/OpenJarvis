@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from openjarvis.core.types import Message
+from openjarvis.core.types import Message, Role
 from openjarvis.server import cloud_router
 
 
@@ -196,3 +196,29 @@ async def test_local_ollama_accepts_scheme_less_ollama_host(
             return_value=httpx.Response(200, json={"models": [{"name": "qwen3.5:9b"}]})
         )
         assert await cloud_router.list_local_models() == ["qwen3.5:9b"]
+
+
+JPEG = "/9j/4AAQSkZJRg=="
+
+
+def test_images_use_each_provider_format():
+    """A picture must reach the model, in the shape its API accepts."""
+    message = Message(role=Role.USER, content="What is this?", images=[JPEG])
+
+    assert cloud_router._to_openai_msgs([message])[0]["content"] == [
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{JPEG}"},
+        },
+        {"type": "text", "text": "What is this?"},
+    ]
+    _, chat = cloud_router._to_anthropic_msgs([message])
+    assert chat[0]["content"][0]["source"] == {
+        "type": "base64",
+        "media_type": "image/jpeg",
+        "data": JPEG,
+    }
+    assert cloud_router._to_google_contents([message])[0]["parts"] == [
+        {"inline_data": {"mime_type": "image/jpeg", "data": JPEG}},
+        {"text": "What is this?"},
+    ]

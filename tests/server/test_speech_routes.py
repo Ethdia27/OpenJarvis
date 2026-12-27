@@ -293,6 +293,31 @@ def test_synthesize_surfaces_backend_failure(mock_tts_backend):
     assert response.json()["detail"] == "Speech synthesis failed"
 
 
+def test_failed_hosted_voice_falls_back_to_a_local_one_only(
+    mock_tts_backend, monkeypatch
+):
+    from openjarvis.core.registry import TTSRegistry
+    from openjarvis.speech.tts import TTSResult
+
+    mock_tts_backend.synthesize.side_effect = RuntimeError("out of credit")
+    local, hosted = MagicMock(), MagicMock()
+    local.synthesize.return_value = TTSResult(audio=b"RIFFlocal", format="wav")
+    TTSRegistry.register_value("macos_say", lambda: local)
+    TTSRegistry.register_value("openai_tts", lambda: hosted)
+
+    client = _tts_app(mock_tts_backend)
+    response = client.post("/v1/speech/synthesize", json={"text": "Hallo"})
+
+    assert response.content == b"RIFFlocal"
+    assert local.synthesize.call_args.kwargs["voice_id"] == "Jamie"
+
+    # With no local voice the request fails; it never tries another service.
+    local.health.return_value = False
+    response = client.post("/v1/speech/synthesize", json={"text": "Hallo"})
+    assert response.status_code == 500
+    hosted.synthesize.assert_not_called()
+
+
 def test_synthesize_offloads_backend_work(mock_tts_backend):
     from openjarvis.speech.tts import TTSResult
 

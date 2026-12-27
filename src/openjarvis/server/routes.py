@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message, Role, ToolCall
+from openjarvis.server.engine_errors import plain_engine_error
 from openjarvis.server.model_capabilities import is_embed_only_model
 from openjarvis.server.models import (
     ChatCompletionChunk,
@@ -54,6 +55,7 @@ def _to_messages(chat_messages) -> list[Message]:
                 ]
                 or None,
                 tool_call_id=m.tool_call_id,
+                images=m.images,
             )
         )
     return messages
@@ -165,6 +167,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     use_server_agent = (
         agent is not None
         and not request_body.tools
+        # Agents take text only, so a question with a picture goes straight
+        # to the model.
+        and not any(m.images for m in request_body.messages)
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
 
@@ -233,6 +238,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            images=msg.images,
                         )
                     )
                 request_body.messages = new_msgs
@@ -829,7 +835,8 @@ async def _handle_agent_stream(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"Sorry, an error occurred: {exc}",
+                            content=plain_engine_error(exc)
+                            or f"Sorry, an error occurred: {exc}",
                         ),
                         finish_reason="stop",
                     )
@@ -975,7 +982,11 @@ async def _handle_stream_tools(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
+                            content="\n\n"
+                            + (
+                                plain_engine_error(exc)
+                                or f"Error during generation: {exc}"
+                            ),
                         ),
                         finish_reason="stop",
                     )
@@ -1143,7 +1154,11 @@ async def _handle_stream(
                 choices=[
                     StreamChoice(
                         delta=DeltaMessage(
-                            content=f"\n\nError during generation: {exc}",
+                            content="\n\n"
+                            + (
+                                plain_engine_error(exc)
+                                or f"Error during generation: {exc}"
+                            ),
                         ),
                         finish_reason="stop",
                     )

@@ -1170,14 +1170,36 @@ async def synthesize_speech(request: Request, body: SpeechSynthesizeRequest):
     if body.speed is not None:
         speed = body.speed
 
-    try:
-        result = await asyncio.to_thread(
-            backend.synthesize,
-            text,
-            voice_id=voice_id,
-            speed=speed,
-            output_format="wav",
+    def synthesize():
+        from openjarvis.speech._tts_discovery import (
+            LOCAL_TTS_BACKENDS,
+            default_voice_for,
+            get_tts_backend,
         )
+
+        try:
+            return backend.synthesize(
+                text, voice_id=voice_id, speed=speed, output_format="wav"
+            )
+        except Exception:
+            # A hosted voice can be offline or out of credit. Speak with a local
+            # one then, but never send the text to another service.
+            if getattr(backend, "backend_id", "") in LOCAL_TTS_BACKENDS:
+                raise
+            for name in LOCAL_TTS_BACKENDS:
+                local = get_tts_backend(name, only=True)
+                if local is not None:
+                    logger.warning("Hosted voice failed; using %s", name, exc_info=True)
+                    return local.synthesize(
+                        text,
+                        voice_id=default_voice_for(name),
+                        speed=speed,
+                        output_format="wav",
+                    )
+            raise
+
+    try:
+        result = await asyncio.to_thread(synthesize)
     except Exception as exc:
         logger.exception("Speech synthesis failed")
         raise HTTPException(status_code=500, detail="Speech synthesis failed") from exc

@@ -128,6 +128,12 @@ struct BootPlan {
 /// omits one (LM Studio is the canonical local server).
 const CUSTOM_FALLBACK_ENGINE: &str = "lmstudio";
 
+/// Whether the source is the `cloud` engine (OpenRouter, OpenAI, and others)
+/// rather than an endpoint with its own host.
+fn uses_hosted_engine(cfg: &InferenceConfig) -> bool {
+    matches!(cfg.kind, SourceKind::Custom) && cfg.engine.as_deref() == Some("cloud")
+}
+
 /// Decide what to launch/pull/serve from the inference config + system RAM.
 /// Pure: no I/O, no spawning.
 fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
@@ -406,6 +412,15 @@ struct ChildHandle {
 
 impl ChildHandle {
     async fn kill(&mut self) {
+        // `uv run` starts the server as its own child, so killing only the
+        // process we spawned would leave the server running on its port. Ask
+        // the whole group to stop, then force whatever is left.
+        #[cfg(unix)]
+        if let Some(group) = self.child.id().and_then(|id| i32::try_from(id).ok()) {
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
         let _ = self.child.kill().await;
     }
 }
@@ -419,6 +434,9 @@ impl ChildHandle {
 /// `kill_on_drop(true)` before `output()`).
 fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     cmd.kill_on_drop(true);
+    // Its own group, so `ChildHandle::kill` can reach what it starts.
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd.spawn()
 }
 
@@ -1313,6 +1331,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             s.model_ready = true;
             s.detail = "Model ready.".into();
         }
+    } else if uses_hosted_engine(&cfg) {
+        // Hosted providers need no local endpoint; `jarvis serve` reaches them
+        // with the saved API key.
+        let mut s = status.lock().await;
+        s.ollama_ready = true;
+        s.model_ready = true;
+        s.detail = "Using a hosted model.".into();
     } else {
         // Custom OpenAI-compatible endpoint: never start Ollama, never download.
         let host = plan
@@ -2340,6 +2365,10 @@ fn validate_cloud_key_name(key_name: &str) -> Result<(), String> {
 }
 
 fn engine_api_key_name(engine: &str) -> String {
+    // The setup screen offers OpenRouter as the hosted source.
+    if engine == "cloud" {
+        return "OPENROUTER_API_KEY".into();
+    }
     let normalized: String = engine
         .chars()
         .map(|ch| {
@@ -2604,6 +2633,23 @@ async fn get_inference_source() -> Result<InferenceConfig, String> {
     Ok(read_inference_config())
 }
 
+/// Reject a source that cannot work, and drop the server URL of a hosted one:
+/// it has none, and boot would wait for that server.
+fn check_inference_source(cfg: &mut InferenceConfig) -> Result<(), String> {
+    if !matches!(cfg.kind, SourceKind::Custom) {
+        return Ok(());
+    }
+    if uses_hosted_engine(cfg) {
+        cfg.host = None;
+    } else if cfg.host.is_none() {
+        return Err("A server URL is required for a custom endpoint.".into());
+    }
+    if cfg.model.as_deref().unwrap_or("").is_empty() {
+        return Err("A model name is required for a custom endpoint.".into());
+    }
+    Ok(())
+}
+
 /// Persist the chosen inference source. `host` is normalized to a bare base
 /// URL. For custom endpoints, an optional API key is stored in secure desktop
 /// storage under `<ENGINE>_API_KEY`. Applies on next app launch.
@@ -2621,7 +2667,7 @@ async fn set_inference_source(
         "custom" => SourceKind::Custom,
         other => return Err(format!("Unknown inference source kind: {:?}", other)),
     };
-    let cfg = InferenceConfig {
+    let mut cfg = InferenceConfig {
         kind,
         confirmed: !pending.unwrap_or(false),
         model: model.filter(|m| !m.is_empty()),
@@ -2631,14 +2677,7 @@ async fn set_inference_source(
     let api_key = api_key
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
-    if let SourceKind::Custom = cfg.kind {
-        if cfg.host.is_none() {
-            return Err("A server URL is required for a custom endpoint.".into());
-        }
-        if cfg.model.as_deref().unwrap_or("").is_empty() {
-            return Err("A model name is required for a custom endpoint.".into());
-        }
-    }
+    check_inference_source(&mut cfg)?;
 
     let store = SystemInferenceCredentialStore;
     if cfg.confirmed {
@@ -3101,6 +3140,15 @@ mod native_overlay {
     /// Raw pointer to the previously-frontmost NSRunningApplication.
     static PREV_APP: AtomicUsize = AtomicUsize::new(0);
 
+    /// The page's 440px panel plus room for its corners and shadow.
+    const PANEL_WIDTH: f64 = 500.0;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
     // CoreGraphics geometry types expected by AppKit.
     #[repr(C)]
     #[derive(Copy, Clone)]
@@ -3246,10 +3294,16 @@ mod native_overlay {
                     if let Ok(s) = std::ffi::CStr::from_ptr(c).to_str() {
                         if s == "hide" {
                             hide();
+                        } else if s == "capture" {
+                            capture();
                         } else if let Some(json) = s.strip_prefix("save:") {
                             save_conversation(json);
-                        } else if let Some(coords) = s.strip_prefix("drag:") {
-                            drag(coords);
+                        } else if let Some(dx) = s.strip_prefix("drag:") {
+                            drag(dx);
+                        } else if let Some(height) = s.strip_prefix("size:") {
+                            resize(height);
+                        } else if let Some(url) = s.strip_prefix("open:") {
+                            open_link(url);
                         }
                     }
                 }
@@ -3265,8 +3319,8 @@ mod native_overlay {
         let frame = CGRect {
             origin: CGPoint { x: 0.0, y: 0.0 },
             size: CGSize {
-                width: 560.0,
-                height: 400.0,
+                width: PANEL_WIDTH,
+                height: 160.0,
             },
         };
         // NSWindowStyleMaskNonactivatingPanel = 1 << 7
@@ -3281,22 +3335,24 @@ mod native_overlay {
             defer: NO
         ];
 
-        // Window level — NSFloatingWindowLevel (3).
-        let _: () = msg_send![panel, setLevel: 3_i64];
+        // Window level — NSStatusWindowLevel (25), so the panel can hang from
+        // the very top of the screen, over the menu bar.
+        let _: () = msg_send![panel, setLevel: 25_i64];
         // canJoinAllSpaces (1) | fullScreenAuxiliary (1<<8)
         let _: () = msg_send![panel, setCollectionBehavior: 257_u64];
         let _: () = msg_send![panel, setHidesOnDeactivate: NO];
         let _: () = msg_send![panel, setOpaque: NO];
         let _: () = msg_send![panel, setHasShadow: NO];
-        let _: () = msg_send![panel, setMovableByWindowBackground: YES];
 
         let clear: *mut Object = msg_send![class!(NSColor), clearColor];
         let _: () = msg_send![panel, setBackgroundColor: clear];
-        let _: () = msg_send![panel, center];
 
         // --- WKWebView -----------------------------------------------
         let cfg: *mut Object = msg_send![class!(WKWebViewConfiguration), alloc];
         let cfg: *mut Object = msg_send![cfg, init];
+        // WKAudiovisualMediaTypeNone: a question asked with the global shortcut
+        // is no click in the page, and its answer still has to play.
+        let _: () = msg_send![cfg, setMediaTypesRequiringUserActionForPlayback: 0usize];
 
         // Attach message handler ("overlay" channel)
         let hcls = Class::get("JarvisOverlayMsgHandler").unwrap();
@@ -3359,12 +3415,46 @@ mod native_overlay {
         }
     }
 
+    /// Forward the global shortcut to the page, which tells a tap (open or
+    /// close) from a hold (talk).
+    pub unsafe fn shortcut(pressed: bool) {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let wv = WEBVIEW_PTR.load(Ordering::SeqCst);
+        if ptr == 0 || wv == 0 {
+            return;
+        }
+        let vis: BOOL = msg_send![(ptr as *mut Object), isVisible];
+        let was_visible = vis != NO;
+        if pressed && !was_visible {
+            show();
+        }
+        let js = nsstring(&format!("window.jarvisKey({pressed},{was_visible})"));
+        let nil: *mut Object = std::ptr::null_mut();
+        let _: () = msg_send![(wv as *mut Object), evaluateJavaScript: js completionHandler: nil];
+    }
+
+    /// Centre the panel against the top edge of the active screen.
+    unsafe fn dock_to_top(panel: *mut Object) {
+        let screen: *mut Object = msg_send![class!(NSScreen), mainScreen];
+        if screen.is_null() {
+            return;
+        }
+        let area: CGRect = msg_send![screen, frame];
+        let frame: CGRect = msg_send![panel, frame];
+        let origin = CGPoint {
+            x: area.origin.x + (area.size.width - frame.size.width) / 2.0,
+            y: area.origin.y + area.size.height - frame.size.height,
+        };
+        let _: () = msg_send![panel, setFrameOrigin: origin];
+    }
+
     pub unsafe fn show() {
         let ptr = PANEL_PTR.load(Ordering::SeqCst);
         if ptr == 0 {
             return;
         }
         let panel = ptr as *mut Object;
+        dock_to_top(panel);
 
         // Re-apply transparency every time (the webview can reset it)
         let wv_ptr = WEBVIEW_PTR.load(Ordering::SeqCst);
@@ -3395,26 +3485,152 @@ mod native_overlay {
         let _: () = msg_send![wv, evaluateJavaScript: js completionHandler: nil];
     }
 
-    /// Move the panel by a screen-space delta (called from JS drag handler).
-    unsafe fn drag(coords: &str) {
+    /// Slide the panel along the top edge (called from the JS drag handler).
+    unsafe fn drag(dx: &str) {
         let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let Some(dx) = finite(dx) else { return };
         if ptr == 0 {
             return;
         }
         let panel = ptr as *mut Object;
-        let Some((dxs, dys)) = coords.split_once(',') else {
-            return;
-        };
-        let Ok(dx) = dxs.parse::<f64>() else { return };
-        let Ok(dy) = dys.parse::<f64>() else { return };
-        // NSWindow frame origin is bottom-left; screen Y increases upward,
-        // but mouse screenY increases downward, so invert dy.
         let frame: CGRect = msg_send![panel, frame];
         let origin = CGPoint {
             x: frame.origin.x + dx,
-            y: frame.origin.y - dy,
+            y: frame.origin.y,
         };
         let _: () = msg_send![panel, setFrameOrigin: origin];
+    }
+
+    /// Fit the window to the panel, keeping its top edge where it is.
+    unsafe fn resize(height: &str) {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let Some(height) = finite(height) else { return };
+        if ptr == 0 {
+            return;
+        }
+        let panel = ptr as *mut Object;
+        let height = height.clamp(40.0, 800.0);
+        let old: CGRect = msg_send![panel, frame];
+        let frame = CGRect {
+            origin: CGPoint {
+                x: old.origin.x,
+                y: old.origin.y + old.size.height - height,
+            },
+            size: CGSize {
+                width: old.size.width,
+                height,
+            },
+        };
+        let _: () = msg_send![panel, setFrame: frame display: YES];
+    }
+
+    /// Take a picture of the screen the panel is on and hand it to the page.
+    /// The panel steps aside first, which also brings the user's own app back
+    /// to the front, so the picture shows what they were looking at.
+    unsafe fn capture() {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        if ptr == 0 {
+            return;
+        }
+        // Without permission macOS returns a picture with the windows missing.
+        if !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess();
+            deliver_screen(Err("permission"));
+            return;
+        }
+        let panel = ptr as *mut Object;
+        let mut screen: *mut Object = msg_send![panel, screen];
+        if screen.is_null() {
+            screen = msg_send![class!(NSScreen), mainScreen];
+        }
+        let screens: *mut Object = msg_send![class!(NSScreen), screens];
+        let primary: *mut Object = msg_send![screens, firstObject];
+        if screen.is_null() || primary.is_null() {
+            deliver_screen(Err("failed"));
+            return;
+        }
+        // AppKit counts up from the bottom of the primary screen, while
+        // screencapture counts down from its top.
+        let area: CGRect = msg_send![screen, frame];
+        let base: CGRect = msg_send![primary, frame];
+        let region = format!(
+            "-R{:.0},{:.0},{:.0},{:.0}",
+            area.origin.x,
+            base.size.height - area.origin.y - area.size.height,
+            area.size.width,
+            area.size.height
+        );
+        let frame: CGRect = msg_send![panel, frame];
+        let (left, top) = (frame.origin.x, frame.origin.y + frame.size.height);
+
+        hide();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let picture = take_picture(&region);
+            super::on_main_thread(move || {
+                show();
+                let panel = PANEL_PTR.load(Ordering::SeqCst) as *mut Object;
+                let corner = CGPoint { x: left, y: top };
+                let _: () = msg_send![panel, setFrameTopLeftPoint: corner];
+                deliver_screen(picture.as_deref().ok_or("failed"));
+            });
+        });
+    }
+
+    /// Return the region as a base64 JPEG. The file is deleted straight away.
+    fn take_picture(region: &str) -> Option<String> {
+        use base64::Engine;
+        use std::process::{Command, Stdio};
+
+        let path = std::env::temp_dir().join(format!("jarvis-screen-{}.jpg", std::process::id()));
+        let run = |cmd: &mut Command| {
+            cmd.arg(&path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let taken = run(Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg", region]))
+            && run(Command::new("/usr/bin/sips").args(["-Z", "1600"]));
+        let bytes = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        let bytes = bytes.ok().filter(|b| taken && !b.is_empty())?;
+        Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    unsafe fn deliver_screen(picture: Result<&str, &str>) {
+        let wv = WEBVIEW_PTR.load(Ordering::SeqCst);
+        if wv == 0 {
+            return;
+        }
+        // Base64 and the fixed reasons need no escaping.
+        let js = match picture {
+            Ok(image) => format!("window.jarvisScreen('{image}')"),
+            Err(why) => format!("window.jarvisScreen(null,'{why}')"),
+        };
+        let nil: *mut Object = std::ptr::null_mut();
+        let _: () = msg_send![(wv as *mut Object), evaluateJavaScript: nsstring(&js) completionHandler: nil];
+    }
+
+    fn finite(s: &str) -> Option<f64> {
+        s.parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+
+    /// Open a web or mail link in the user's own app. Replies are untrusted,
+    /// so no other scheme is accepted.
+    unsafe fn open_link(url: &str) {
+        if !["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+        {
+            return;
+        }
+        let url: *mut Object = msg_send![class!(NSURL), URLWithString: nsstring(url)];
+        if url.is_null() {
+            return;
+        }
+        let ws: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let _: BOOL = msg_send![ws, openURL: url];
     }
 
     pub unsafe fn hide() {
@@ -3426,11 +3642,16 @@ mod native_overlay {
         let nil: *mut Object = std::ptr::null_mut();
         let _: () = msg_send![panel, orderOut: nil];
 
-        // Give focus back to whatever app was frontmost before.
+        // Give focus back to whatever app was frontmost before, unless the user
+        // has moved on to another one: the panel can also close by itself.
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let active: BOOL = msg_send![app, isActive];
         let prev = PREV_APP.swap(0, Ordering::SeqCst);
         if prev != 0 {
             let prev_app = prev as *mut Object;
-            let _: BOOL = msg_send![prev_app, activateWithOptions: 2_u64];
+            if active != NO {
+                let _: BOOL = msg_send![prev_app, activateWithOptions: 2_u64];
+            }
             let _: () = msg_send![prev_app, release];
         }
     }
@@ -3568,21 +3789,22 @@ pub fn run() {
                 native_overlay::create(include_str!("overlay.html"), JARVIS_PORT);
             }
 
-            // Register Cmd+Shift+Space to toggle the overlay
+            // Option+Shift+Space: tap to open or close the panel, hold to talk.
             {
                 use tauri_plugin_global_shortcut::{
                     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
                 };
-                let sc = Shortcut::new(Some(Modifiers::META | Modifiers::SHIFT), Code::Space);
+                let sc = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space);
                 if let Err(e) = app.global_shortcut().on_shortcut(sc, |_app, _sc, ev| {
-                    if ev.state == ShortcutState::Pressed {
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            native_overlay::toggle();
-                        }
+                    let pressed = ev.state == ShortcutState::Pressed;
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        native_overlay::shortcut(pressed);
                     }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = pressed;
                 }) {
-                    eprintln!("Warning: could not register Cmd+Shift+Space: {e}");
+                    eprintln!("Warning: could not register Option+Shift+Space: {e}");
                 }
             }
 
@@ -3630,10 +3852,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building OpenJarvis Desktop")
         .run(move |_app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let b = backend.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.lock().await.stop_all().await;
+            // The process ends when this returns, so wait for the children.
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(async {
+                    backend.lock().await.stop_all().await;
                 });
             }
         });
@@ -3655,9 +3877,10 @@ mod tests {
         persist_confirmed_inference_config_at, preferred_installed_model, probe_jarvis_health,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
-        startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
-        HealthProbeOutcome, InferenceConfig, InferenceCredentialStore, PendingInferenceRollback,
-        SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
+        startup_installed_model, upsert_engine_host, uses_hosted_engine, uv_sync_stderr_tail,
+        BackendManager, HealthProbeOutcome, InferenceConfig, InferenceCredentialStore,
+        PendingInferenceRollback, SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND,
+        PENDING_INFERENCE_API_KEY,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -4246,6 +4469,23 @@ mod tests {
     }
 
     #[test]
+    fn boot_plan_hosted_engine_needs_no_host() {
+        let cfg = parse_configured_inference_config(
+            r#"{"kind":"custom","engine":"cloud","model":"openrouter/a/b"}"#,
+        )
+        .unwrap();
+        assert!(cfg.confirmed);
+        assert!(uses_hosted_engine(&cfg));
+        let plan = boot_plan(&cfg, 16.0);
+        assert!(!plan.launch_ollama);
+        assert!(plan.engine_host.is_none());
+        assert_eq!(
+            plan.serve_args[..4],
+            ["--engine", "cloud", "--model", "openrouter/a/b"]
+        );
+    }
+
+    #[test]
     fn pending_config_rolls_back_unless_boot_confirms_it() {
         let root = std::env::temp_dir().join(format!(
             "openjarvis-pending-inference-{}",
@@ -4555,6 +4795,55 @@ mod tests {
         std::fs::write(started, "started").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         std::fs::write(completed, "completed").unwrap();
+    }
+
+    #[test]
+    fn hosted_source_needs_a_model_but_no_server() {
+        let mut cfg = InferenceConfig {
+            kind: SourceKind::Custom,
+            engine: Some("cloud".into()),
+            model: Some("openrouter/a/b:free".into()),
+            host: Some("http://localhost:1234".into()),
+            ..Default::default()
+        };
+        super::check_inference_source(&mut cfg).unwrap();
+        assert_eq!(cfg.host, None);
+        assert_eq!(super::engine_api_key_name("cloud"), "OPENROUTER_API_KEY");
+
+        cfg.model = None;
+        assert!(super::check_inference_source(&mut cfg).is_err());
+
+        cfg.engine = Some("lmstudio".into());
+        cfg.model = Some("m".into());
+        assert!(super::check_inference_source(&mut cfg).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_child_also_stops_what_it_started() {
+        let root =
+            std::env::temp_dir().join(format!("openjarvis-child-group-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (started, survived) = (root.join("started"), root.join("survived"));
+
+        // Like `uv run jarvis serve`: a parent waiting on the real worker.
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(r#"(trap "" TERM; touch "$0"; sleep 1; touch "$1") & wait"#)
+            .arg(&started)
+            .arg(&survived);
+        let mut handle = super::ChildHandle {
+            child: spawn_owned_child(&mut cmd).unwrap(),
+        };
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        handle.kill().await;
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let left_running = survived.exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!left_running);
     }
 
     #[tokio::test]

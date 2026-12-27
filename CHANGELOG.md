@@ -10,6 +10,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Desktop panel redesign (macOS)** — the quick panel now hangs from the top edge
+of the screen instead of floating as a chat window. Tap Option+Shift+Space to open
+or close it, or hold the keys to talk. It shows only the latest exchange and
+reads the answer aloud when the question was spoken. Voice needs a working
+speech backend. Asked for an email, Jarvis fills in an editable draft that opens
+in your email app; the panel never sends anything itself.
+
+**Ask about your screen (macOS)** — press the eye button in the quick panel, or
+say something like "what's on my screen?", and Jarvis sends one picture of the
+screen with that question. The picture goes to the selected model's provider, is
+not saved by Jarvis, and is not sent again with later questions. These questions
+go straight to the model, so web search and other tools are not used for them.
+`/v1/chat/completions` accepts the same through a message's `images` list
+(base64), and hosted providers now receive images in their own format.
+
+**Spoken answers on macOS** — voice output now works on a Mac with nothing to
+install, through the system's own voices (`tts_backend = "macos_say"`). It is
+tried after Kokoro and before any paid service, and uses a British voice:
+Jamie when that has been downloaded, otherwise Daniel. The quick panel closes once
+an answer has been read out, unless you are using it or have a draft to review.
+
+**Natural voices through OpenRouter** — `jarvis config set speech.tts_backend
+openrouter` speaks answers with a natural British voice, using the OpenRouter key
+you chat with. Each spoken answer is sent to OpenRouter and billed, so it is
+never chosen automatically. If it fails, the server speaks with a local voice.
+
+**Free OpenRouter models keep answering** — when a `:free` model is busy, the
+request moves to another free model instead of failing. Running out of credit or
+reaching a usage limit is now explained in one plain sentence.
+
+**Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
+app, installs it, and hands over a hosted model and its key. The desktop app can
+now start with the `cloud` engine without a local endpoint.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
@@ -66,6 +100,17 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 (default `16384`).
 
 ### Fixed
+
+**OpenRouter is a proper choice in the desktop app** — Settings showed a hosted
+model as "LM Studio" at `localhost:1234`, and saving that page replaced it, so
+the app no longer started. Settings and the setup screen now offer OpenRouter.
+
+**Quitting the desktop app stops its server** — on macOS and Linux the server
+could keep running after the app quit and hold port 8000.
+
+**`jarvis serve` keeps your OpenRouter model** — a configured OpenRouter model
+missing from the short built-in list was replaced by `openrouter/auto`. It is now
+used as configured.
 
 **A missing cloud API key no longer sends prompts to NVIDIA.** NVIDIA's hosted
 model list is public, so the `nim` engine counted as available without

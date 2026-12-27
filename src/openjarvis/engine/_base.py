@@ -98,6 +98,66 @@ def messages_to_dicts(messages: Sequence[Message]) -> List[Dict[str, Any]]:
     return out
 
 
+_IMAGE_TYPES = {
+    "/9j/": "image/jpeg",
+    "R0lGOD": "image/gif",
+    "UklGR": "image/webp",
+}
+
+
+def image_media_type(image_b64: str) -> str:
+    """Return the media type of a base64 image, from its first bytes."""
+    for prefix, media_type in _IMAGE_TYPES.items():
+        if image_b64.startswith(prefix):
+            return media_type
+    return "image/png"
+
+
+def openai_content(message: Message) -> str | List[Dict[str, Any]]:
+    """Return message content, with any images as OpenAI ``image_url`` parts."""
+    if not message.images:
+        return message.content or ""
+    parts: List[Dict[str, Any]] = [
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:{image_media_type(i)};base64,{i}"},
+        }
+        for i in message.images
+    ]
+    if message.content:
+        parts.append({"type": "text", "text": message.content})
+    return parts
+
+
+def anthropic_content(message: Message) -> str | List[Dict[str, Any]]:
+    """Return message content, with any images as Anthropic ``image`` blocks."""
+    if not message.images:
+        return message.content or ""
+    blocks: List[Dict[str, Any]] = [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": image_media_type(i),
+                "data": i,
+            },
+        }
+        for i in message.images
+    ]
+    if message.content:
+        blocks.append({"type": "text", "text": message.content})
+    return blocks
+
+
+def messages_to_openai_dicts(messages: Sequence[Message]) -> List[Dict[str, Any]]:
+    """Like ``messages_to_dicts``, for hosted APIs that take images as parts."""
+    out = messages_to_dicts(messages)
+    for d, m in zip(out, messages):
+        if d.pop("images", None):
+            d["content"] = openai_content(m)
+    return out
+
+
 def estimate_prompt_tokens(messages: Sequence[Message]) -> int:
     """Estimate full prompt token count from message content.
 
@@ -124,7 +184,11 @@ __all__ = [
     "EngineConnectionError",
     "EngineContextLengthError",
     "InferenceEngine",
+    "anthropic_content",
     "estimate_prompt_tokens",
+    "image_media_type",
     "looks_like_context_length_error",
     "messages_to_dicts",
+    "messages_to_openai_dicts",
+    "openai_content",
 ]

@@ -5,6 +5,7 @@ OpenAI, Anthropic, Google, MiniMax, DeepSeek, and Atlas Cloud API backends.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -20,7 +21,9 @@ from openjarvis.core.types import Message
 from openjarvis.engine._base import (
     EngineConnectionError,
     InferenceEngine,
-    messages_to_dicts,
+    anthropic_content,
+    image_media_type,
+    messages_to_openai_dicts,
 )
 from openjarvis.engine._stubs import StreamChunk
 
@@ -123,6 +126,7 @@ _DEEPSEEK_MODELS = [
 # OpenRouter models — prefixed with "openrouter/" so they can be identified
 _OPENROUTER_POPULAR = [
     "openrouter/auto",
+    "openrouter/google/gemma-4-31b-it:free",
     "openrouter/openai/gpt-4o",
     "openrouter/anthropic/claude-sonnet-4.5",
     "openrouter/google/gemini-2.5-pro",
@@ -282,6 +286,29 @@ def _is_unsupported_temperature_error(exc: Exception) -> bool:
     )
 
 
+# Longer than the usual limit: a free model may think before it answers, and
+# without room for both the answer comes back empty.
+_FREE_MODEL_MIN_TOKENS = 4096
+
+
+def _prepare_openrouter_free(client: Any, create_kwargs: Dict[str, Any]) -> Any:
+    """Adapt a request to a free OpenRouter model; return the client to use.
+
+    When the model's provider is busy, ``openrouter/free`` picks another free
+    model that supports the request, so the fallback never costs anything.
+    Failed attempts count towards the small daily allowance, so none are retried.
+    """
+    if not create_kwargs["model"].endswith(":free"):
+        return client
+    create_kwargs["max_tokens"] = max(
+        create_kwargs["max_tokens"], _FREE_MODEL_MIN_TOKENS
+    )
+    extra_body = dict(create_kwargs.get("extra_body") or {})
+    extra_body.setdefault("models", ["openrouter/free"])
+    create_kwargs["extra_body"] = extra_body
+    return client.with_options(max_retries=0)
+
+
 def _chat_completion_with_temperature_retry(
     client: Any,
     create_kwargs: Dict[str, Any],
@@ -414,6 +441,22 @@ def _convert_tools_to_anthropic(
             }
         )
     return result
+
+
+def _google_user_parts(message: Message) -> List[Dict[str, Any]]:
+    """Return Gemini parts for a user message: any images, then the text."""
+    parts: List[Dict[str, Any]] = [
+        {
+            "inline_data": {
+                "mime_type": image_media_type(i),
+                "data": base64.b64decode(i),
+            }
+        }
+        for i in message.images or []
+    ]
+    if message.content or not parts:
+        parts.append({"text": message.content})
+    return parts
 
 
 def _convert_tools_to_google(
@@ -591,7 +634,8 @@ class CloudEngine(InferenceEngine):
                     )
                 chat_msgs.append({"role": "assistant", "content": content_blocks})
             else:
-                chat_msgs.append({"role": m.role.value, "content": m.content})
+                content = anthropic_content(m) if m.images else m.content
+                chat_msgs.append({"role": m.role.value, "content": content})
         return system_text, chat_msgs
 
     @staticmethod
@@ -710,7 +754,7 @@ class CloudEngine(InferenceEngine):
         response_format = kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_completion_tokens": max_tokens,
             **kwargs,
         }
@@ -964,7 +1008,7 @@ class CloudEngine(InferenceEngine):
             elif m.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": m.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(m)})
 
         from google.genai import types as genai_types
 
@@ -1072,7 +1116,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1083,10 +1127,9 @@ class CloudEngine(InferenceEngine):
         tool_choice = kwargs.pop("tool_choice", None)
         if tool_choice is not None:
             create_kwargs["tool_choice"] = tool_choice
+        client = _prepare_openrouter_free(self._openrouter_client, create_kwargs)
         t0 = time.monotonic()
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
         elapsed = time.monotonic() - t0
         choice = _first_choice_or_raise(resp, provider="OpenRouter", model=actual_model)
         usage = resp.usage
@@ -1132,7 +1175,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("atlascloud/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1203,7 +1246,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1255,7 +1298,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1431,7 +1474,7 @@ class CloudEngine(InferenceEngine):
             raise EngineConnectionError("OpenAI client not available")
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_completion_tokens": max_tokens,
             "stream": True,
             **kwargs,
@@ -1497,7 +1540,7 @@ class CloudEngine(InferenceEngine):
             elif m.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": m.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(m)})
 
         from google.genai import types as genai_types
 
@@ -1575,7 +1618,7 @@ class CloudEngine(InferenceEngine):
             elif message.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": message.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": message.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(message)})
 
         from google.genai import types as genai_types
 
@@ -1684,7 +1727,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("openrouter/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1696,9 +1739,8 @@ class CloudEngine(InferenceEngine):
         tool_choice = kwargs.pop("tool_choice", None)
         if tool_choice is not None:
             create_kwargs["tool_choice"] = tool_choice
-        resp = _chat_completion_with_temperature_retry(
-            self._openrouter_client, create_kwargs
-        )
+        client = _prepare_openrouter_free(self._openrouter_client, create_kwargs)
+        resp = _chat_completion_with_temperature_retry(client, create_kwargs)
         for chunk in resp:
             delta = chunk.choices[0].delta if chunk.choices else None
             if delta and delta.content:
@@ -1718,7 +1760,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("atlascloud/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1753,7 +1795,7 @@ class CloudEngine(InferenceEngine):
         temperature = min(temperature, 1.0)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1779,7 +1821,7 @@ class CloudEngine(InferenceEngine):
             raise EngineConnectionError("DeepSeek client not available")
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1825,19 +1867,20 @@ class CloudEngine(InferenceEngine):
             actual_model = model.removeprefix("openrouter/")
             create_kwargs: Dict[str, Any] = {
                 "model": actual_model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
                 **kwargs,
             }
+            client = _prepare_openrouter_free(client, create_kwargs)
         elif _is_atlascloud_model(model):
             client = self._atlascloud_client
             if client is None:
                 raise EngineConnectionError("Atlas Cloud client not available")
             create_kwargs = {
                 "model": model.removeprefix("atlascloud/"),
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1851,7 +1894,7 @@ class CloudEngine(InferenceEngine):
             temperature = min(temperature, 1.0)
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1863,7 +1906,7 @@ class CloudEngine(InferenceEngine):
                 raise EngineConnectionError("DeepSeek client not available")
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1875,7 +1918,7 @@ class CloudEngine(InferenceEngine):
                 raise EngineConnectionError("OpenAI client not available")
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_completion_tokens": max_tokens,
                 "stream": True,
                 **kwargs,

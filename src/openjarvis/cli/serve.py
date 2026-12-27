@@ -180,8 +180,16 @@ def _resolve_server_model(
         _safe_list_models(engine) + list(all_models.get(engine_name, []))
     )
 
+    # The built-in OpenRouter list is only a sample, so a configured OpenRouter
+    # model missing from it is still reachable once that provider is connected.
+    openrouter_ready = any(m.startswith("openrouter/") for m in available)
+
     for candidate in candidates:
-        if candidate and (not available or candidate in available):
+        if candidate and (
+            not available
+            or candidate in available
+            or (openrouter_ready and candidate.startswith("openrouter/"))
+        ):
             return candidate
 
     return available[0] if available else ""
