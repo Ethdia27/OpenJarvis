@@ -1004,3 +1004,84 @@ def test_elevenlabs_missing_key_raises(monkeypatch):
     monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
     with pytest.raises(RuntimeError, match="ELEVENLABS_API_KEY"):
         ElevenLabsTTSBackend().synthesize("Hello")
+
+
+# ---------------------------------------------------------------------------
+# macOS `say`
+# ---------------------------------------------------------------------------
+
+_SAY_VOICES = b"""Albert              en_US    # Hello! My name is Albert.
+Daniel              en_GB    # Hello! My name is Daniel.
+Daniel (Enhanced)   en_GB    # Hello! My name is Daniel.
+Eddy (English (UK)) en_GB    # Hello! My name is Eddy.
+"""
+
+
+@pytest.fixture
+def say(monkeypatch):
+    """Stand in for ``/usr/bin/say`` and record how it was called."""
+    import subprocess
+    import wave
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_run(command, *, input=None, **kwargs):
+        if command[1:] == ["-v", "?"]:
+            return SimpleNamespace(returncode=0, stdout=_SAY_VOICES, stderr=b"")
+        calls.append((command, input))
+        with wave.open(command[command.index("-o") + 1], "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(22050)
+            out.writeframes(b"\0\0" * 22050)
+        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return calls
+
+
+def test_macos_voice_speaks_text_without_putting_it_on_the_command_line(say):
+    from openjarvis.speech.macos_tts import MacOSTTSBackend
+
+    result = MacOSTTSBackend().synthesize(
+        "-o /tmp/x [[rate 1]] hi", voice_id="Daniel", speed=1.5, output_format="mp3"
+    )
+
+    command, spoken = say[0]
+    assert command[command.index("-v") + 1] == "Daniel (Enhanced)"
+    assert command[command.index("-r") + 1] == "270"
+    assert not any("hi" in part for part in command)
+    assert b"-o /tmp/x" in spoken and b"[[" not in spoken
+    assert result.format == "wav" and result.audio.startswith(b"RIFF")
+    assert result.duration_seconds == 1.0
+
+
+def test_macos_voice_uses_the_system_voice_when_one_is_missing(say):
+    from openjarvis.speech.macos_tts import MacOSTTSBackend
+
+    backend = MacOSTTSBackend()
+    backend.synthesize("hi", voice_id="Nobody")
+    assert "-v" not in say[0][0]
+    assert "Eddy (English (UK))" in backend.available_voices()
+
+
+def test_macos_voice_is_only_offered_on_a_mac(monkeypatch):
+    from openjarvis.speech import macos_tts
+
+    monkeypatch.setattr(macos_tts, "_SAY", macos_tts.Path(__file__))
+    monkeypatch.setattr(macos_tts.sys, "platform", "linux")
+    assert not macos_tts.MacOSTTSBackend().health()
+    monkeypatch.setattr(macos_tts.sys, "platform", "darwin")
+    assert macos_tts.MacOSTTSBackend().health()
+
+
+def test_mac_without_kokoro_speaks_with_its_own_voice(monkeypatch):
+    from openjarvis.speech import macos_tts
+    from openjarvis.speech._tts_discovery import default_voice_for, get_tts_backend
+
+    TTSRegistry.register_value("macos_say", macos_tts.MacOSTTSBackend)
+    monkeypatch.setattr(macos_tts.MacOSTTSBackend, "health", lambda self: True)
+    backend = get_tts_backend("kokoro", attempted={"kokoro"})
+    assert backend.backend_id == "macos_say"
+    assert default_voice_for(backend.backend_id) == "Daniel"

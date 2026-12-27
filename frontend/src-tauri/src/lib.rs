@@ -3324,6 +3324,9 @@ mod native_overlay {
         // --- WKWebView -----------------------------------------------
         let cfg: *mut Object = msg_send![class!(WKWebViewConfiguration), alloc];
         let cfg: *mut Object = msg_send![cfg, init];
+        // WKAudiovisualMediaTypeNone: a question asked with the global shortcut
+        // is no click in the page, and its answer still has to play.
+        let _: () = msg_send![cfg, setMediaTypesRequiringUserActionForPlayback: 0usize];
 
         // Attach message handler ("overlay" channel)
         let hcls = Class::get("JarvisOverlayMsgHandler").unwrap();
@@ -3755,12 +3758,12 @@ pub fn run() {
                 native_overlay::create(include_str!("overlay.html"), JARVIS_PORT);
             }
 
-            // Cmd+Shift+Space: tap to open or close the panel, hold to talk.
+            // Option+Shift+Space: tap to open or close the panel, hold to talk.
             {
                 use tauri_plugin_global_shortcut::{
                     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
                 };
-                let sc = Shortcut::new(Some(Modifiers::META | Modifiers::SHIFT), Code::Space);
+                let sc = Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::Space);
                 if let Err(e) = app.global_shortcut().on_shortcut(sc, |_app, _sc, ev| {
                     let pressed = ev.state == ShortcutState::Pressed;
                     #[cfg(target_os = "macos")]
@@ -3770,7 +3773,7 @@ pub fn run() {
                     #[cfg(not(target_os = "macos"))]
                     let _ = pressed;
                 }) {
-                    eprintln!("Warning: could not register Cmd+Shift+Space: {e}");
+                    eprintln!("Warning: could not register Option+Shift+Space: {e}");
                 }
             }
 

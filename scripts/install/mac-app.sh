@@ -149,8 +149,8 @@ cat <<EOF
 
 Done. OpenJarvis is in $APP_DIR and is opening now.
 
-  Tap  Cmd+Shift+Space   open or close the panel
-  Hold Cmd+Shift+Space   talk
+  Tap  Option+Shift+Space   open or close the panel
+  Hold Option+Shift+Space   talk
 
 Your Mac asks for the microphone the first time you talk, and for screen
 recording the first time you ask about your screen.

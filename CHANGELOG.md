@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 
 **Desktop panel redesign (macOS)** — the quick panel now hangs from the top edge
-of the screen instead of floating as a chat window. Tap Cmd+Shift+Space to open
+of the screen instead of floating as a chat window. Tap Option+Shift+Space to open
 or close it, or hold the keys to talk. It shows only the latest exchange and
 reads the answer aloud when the question was spoken. Voice needs a working
 speech backend. Asked for an email, Jarvis fills in an editable draft that opens
@@ -24,6 +24,11 @@ not saved by Jarvis, and is not sent again with later questions. These questions
 go straight to the model, so web search and other tools are not used for them.
 `/v1/chat/completions` accepts the same through a message's `images` list
 (base64), and hosted providers now receive images in their own format.
+
+**Spoken answers on macOS** — voice output now works on a Mac with nothing to
+install, through the system's own voices (`tts_backend = "macos_say"`). It is
+tried after Kokoro and before any paid service, and uses the Daniel voice, in
+its enhanced version when that has been downloaded.
 
 **Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
 app, installs it, and hands over a hosted model and its key. The desktop app can
