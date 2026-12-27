@@ -67,6 +67,13 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 
 ### Fixed
 
+**A missing cloud API key no longer sends prompts to NVIDIA.** NVIDIA's hosted
+model list is public, so the `nim` engine counted as available without
+`NIM_API_KEY`. When the configured cloud engine had no key, `jarvis chat`
+switched to it, sent the conversation there and failed with a 404. Hosted NIM
+now needs `NIM_API_KEY`; self-hosted NIM is unchanged. `jarvis chat` and
+`jarvis ask` also name the key that is missing.
+
 **Installing with `OPENROUTER_API_KEY` set wrote an unusable default model.**
 The generated config used `anthropic/claude-opus-4-6`, which has no
 `openrouter/` prefix, so `jarvis ask` reported "No inference engine available".

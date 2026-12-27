@@ -227,6 +227,31 @@ def _is_openai_model(model: str) -> bool:
     return m.startswith(_OPENAI_PREFIXES)
 
 
+def api_key_env_vars(model: str) -> Tuple[str, ...]:
+    """Return the env vars that can hold the API key *model* needs.
+
+    Any one of them is enough. Empty for a model no cloud provider here serves.
+    Checked in the same order as ``CloudEngine._client_for_model``.
+    """
+    if _is_codex_model(model):
+        return ("OPENAI_CODEX_API_KEY",)
+    if _is_openrouter_model(model):
+        return ("OPENROUTER_API_KEY",)
+    if _is_atlascloud_model(model):
+        return ("ATLASCLOUD_API_KEY",)
+    if _is_minimax_model(model):
+        return ("MINIMAX_API_KEY",)
+    if _is_deepseek_model(model):
+        return ("DEEPSEEK_API_KEY",)
+    if _is_anthropic_model(model):
+        return ("ANTHROPIC_API_KEY",)
+    if _is_google_model(model):
+        return ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+    if _is_openai_model(model):
+        return ("OPENAI_API_KEY",)
+    return ()
+
+
 def _is_openai_reasoning_model(model: str) -> bool:
     """Check if model is an OpenAI reasoning model that restricts temperature."""
     m = model.lower()

@@ -962,6 +962,14 @@ def ask(
     # and a model is chosen per-engine below.
     selection_model = model_name or config.intelligence.default_model or None
     resolved = get_engine(config, effective_engine_key, model=selection_model)
+    from openjarvis.cli.hints import hint_missing_cloud_key
+
+    requested_engine = effective_engine_key or config.engine.default
+    key_hint = hint_missing_cloud_key(requested_engine, selection_model)
+    if resolved is None and key_hint:
+        console.print("[red bold]No inference engine available.[/red bold]")
+        console.print(key_hint)
+        sys.exit(1)
     if resolved is None:
         console.print(
             "[red bold]No inference engine available.[/red bold]\n\n"
@@ -977,6 +985,8 @@ def ask(
         sys.exit(1)
 
     engine_name, engine = resolved
+    if key_hint and engine_name != requested_engine:
+        console.print(f"{key_hint}\n  Using '{engine_name}' instead.\n")
 
     # ------------------------------------------------------------------
     # Research mode — hybrid search + agentic loop over the knowledge store
