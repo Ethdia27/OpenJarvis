@@ -67,6 +67,13 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 
 ### Fixed
 
+**Installing with `OPENROUTER_API_KEY` set wrote an unusable default model.**
+The generated config used `anthropic/claude-opus-4-6`, which has no
+`openrouter/` prefix, so `jarvis ask` reported "No inference engine available".
+New configs use `openrouter/anthropic/claude-opus-4.6`. To repair an existing
+one, run
+`jarvis config set intelligence.default_model openrouter/anthropic/claude-opus-4.6`.
+
 **Apple Silicon energy was never measured, only modelled.**
 `telemetry/energy_apple.py` imported `AppleSiliconMonitor` from
 `zeus.device.soc.apple`; no such class has ever existed there. The import
