@@ -3101,6 +3101,9 @@ mod native_overlay {
     /// Raw pointer to the previously-frontmost NSRunningApplication.
     static PREV_APP: AtomicUsize = AtomicUsize::new(0);
 
+    /// The page's 440px panel plus room for its corners and shadow.
+    const PANEL_WIDTH: f64 = 500.0;
+
     // CoreGraphics geometry types expected by AppKit.
     #[repr(C)]
     #[derive(Copy, Clone)]
@@ -3248,8 +3251,12 @@ mod native_overlay {
                             hide();
                         } else if let Some(json) = s.strip_prefix("save:") {
                             save_conversation(json);
-                        } else if let Some(coords) = s.strip_prefix("drag:") {
-                            drag(coords);
+                        } else if let Some(dx) = s.strip_prefix("drag:") {
+                            drag(dx);
+                        } else if let Some(height) = s.strip_prefix("size:") {
+                            resize(height);
+                        } else if let Some(url) = s.strip_prefix("open:") {
+                            open_link(url);
                         }
                     }
                 }
@@ -3265,8 +3272,8 @@ mod native_overlay {
         let frame = CGRect {
             origin: CGPoint { x: 0.0, y: 0.0 },
             size: CGSize {
-                width: 560.0,
-                height: 400.0,
+                width: PANEL_WIDTH,
+                height: 160.0,
             },
         };
         // NSWindowStyleMaskNonactivatingPanel = 1 << 7
@@ -3281,18 +3288,17 @@ mod native_overlay {
             defer: NO
         ];
 
-        // Window level — NSFloatingWindowLevel (3).
-        let _: () = msg_send![panel, setLevel: 3_i64];
+        // Window level — NSStatusWindowLevel (25), so the panel can hang from
+        // the very top of the screen, over the menu bar.
+        let _: () = msg_send![panel, setLevel: 25_i64];
         // canJoinAllSpaces (1) | fullScreenAuxiliary (1<<8)
         let _: () = msg_send![panel, setCollectionBehavior: 257_u64];
         let _: () = msg_send![panel, setHidesOnDeactivate: NO];
         let _: () = msg_send![panel, setOpaque: NO];
         let _: () = msg_send![panel, setHasShadow: NO];
-        let _: () = msg_send![panel, setMovableByWindowBackground: YES];
 
         let clear: *mut Object = msg_send![class!(NSColor), clearColor];
         let _: () = msg_send![panel, setBackgroundColor: clear];
-        let _: () = msg_send![panel, center];
 
         // --- WKWebView -----------------------------------------------
         let cfg: *mut Object = msg_send![class!(WKWebViewConfiguration), alloc];
@@ -3359,12 +3365,46 @@ mod native_overlay {
         }
     }
 
+    /// Forward the global shortcut to the page, which tells a tap (open or
+    /// close) from a hold (talk).
+    pub unsafe fn shortcut(pressed: bool) {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let wv = WEBVIEW_PTR.load(Ordering::SeqCst);
+        if ptr == 0 || wv == 0 {
+            return;
+        }
+        let vis: BOOL = msg_send![(ptr as *mut Object), isVisible];
+        let was_visible = vis != NO;
+        if pressed && !was_visible {
+            show();
+        }
+        let js = nsstring(&format!("window.jarvisKey({pressed},{was_visible})"));
+        let nil: *mut Object = std::ptr::null_mut();
+        let _: () = msg_send![(wv as *mut Object), evaluateJavaScript: js completionHandler: nil];
+    }
+
+    /// Centre the panel against the top edge of the active screen.
+    unsafe fn dock_to_top(panel: *mut Object) {
+        let screen: *mut Object = msg_send![class!(NSScreen), mainScreen];
+        if screen.is_null() {
+            return;
+        }
+        let area: CGRect = msg_send![screen, frame];
+        let frame: CGRect = msg_send![panel, frame];
+        let origin = CGPoint {
+            x: area.origin.x + (area.size.width - frame.size.width) / 2.0,
+            y: area.origin.y + area.size.height - frame.size.height,
+        };
+        let _: () = msg_send![panel, setFrameOrigin: origin];
+    }
+
     pub unsafe fn show() {
         let ptr = PANEL_PTR.load(Ordering::SeqCst);
         if ptr == 0 {
             return;
         }
         let panel = ptr as *mut Object;
+        dock_to_top(panel);
 
         // Re-apply transparency every time (the webview can reset it)
         let wv_ptr = WEBVIEW_PTR.load(Ordering::SeqCst);
@@ -3395,26 +3435,64 @@ mod native_overlay {
         let _: () = msg_send![wv, evaluateJavaScript: js completionHandler: nil];
     }
 
-    /// Move the panel by a screen-space delta (called from JS drag handler).
-    unsafe fn drag(coords: &str) {
+    /// Slide the panel along the top edge (called from the JS drag handler).
+    unsafe fn drag(dx: &str) {
         let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let Some(dx) = finite(dx) else { return };
         if ptr == 0 {
             return;
         }
         let panel = ptr as *mut Object;
-        let Some((dxs, dys)) = coords.split_once(',') else {
-            return;
-        };
-        let Ok(dx) = dxs.parse::<f64>() else { return };
-        let Ok(dy) = dys.parse::<f64>() else { return };
-        // NSWindow frame origin is bottom-left; screen Y increases upward,
-        // but mouse screenY increases downward, so invert dy.
         let frame: CGRect = msg_send![panel, frame];
         let origin = CGPoint {
             x: frame.origin.x + dx,
-            y: frame.origin.y - dy,
+            y: frame.origin.y,
         };
         let _: () = msg_send![panel, setFrameOrigin: origin];
+    }
+
+    /// Fit the window to the panel, keeping its top edge where it is.
+    unsafe fn resize(height: &str) {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        let Some(height) = finite(height) else { return };
+        if ptr == 0 {
+            return;
+        }
+        let panel = ptr as *mut Object;
+        let height = height.clamp(40.0, 800.0);
+        let old: CGRect = msg_send![panel, frame];
+        let frame = CGRect {
+            origin: CGPoint {
+                x: old.origin.x,
+                y: old.origin.y + old.size.height - height,
+            },
+            size: CGSize {
+                width: old.size.width,
+                height,
+            },
+        };
+        let _: () = msg_send![panel, setFrame: frame display: YES];
+    }
+
+    fn finite(s: &str) -> Option<f64> {
+        s.parse::<f64>().ok().filter(|v| v.is_finite())
+    }
+
+    /// Open a web or mail link in the user's own app. Replies are untrusted,
+    /// so no other scheme is accepted.
+    unsafe fn open_link(url: &str) {
+        if !["https://", "http://", "mailto:"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+        {
+            return;
+        }
+        let url: *mut Object = msg_send![class!(NSURL), URLWithString: nsstring(url)];
+        if url.is_null() {
+            return;
+        }
+        let ws: *mut Object = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let _: BOOL = msg_send![ws, openURL: url];
     }
 
     pub unsafe fn hide() {
@@ -3568,19 +3646,20 @@ pub fn run() {
                 native_overlay::create(include_str!("overlay.html"), JARVIS_PORT);
             }
 
-            // Register Cmd+Shift+Space to toggle the overlay
+            // Cmd+Shift+Space: tap to open or close the panel, hold to talk.
             {
                 use tauri_plugin_global_shortcut::{
                     Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState,
                 };
                 let sc = Shortcut::new(Some(Modifiers::META | Modifiers::SHIFT), Code::Space);
                 if let Err(e) = app.global_shortcut().on_shortcut(sc, |_app, _sc, ev| {
-                    if ev.state == ShortcutState::Pressed {
-                        #[cfg(target_os = "macos")]
-                        unsafe {
-                            native_overlay::toggle();
-                        }
+                    let pressed = ev.state == ShortcutState::Pressed;
+                    #[cfg(target_os = "macos")]
+                    unsafe {
+                        native_overlay::shortcut(pressed);
                     }
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = pressed;
                 }) {
                     eprintln!("Warning: could not register Cmd+Shift+Space: {e}");
                 }

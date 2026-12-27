@@ -10,6 +10,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+**Desktop panel redesign (macOS)** — the quick panel now hangs from the top edge
+of the screen instead of floating as a chat window. Tap Cmd+Shift+Space to open
+or close it, or hold the keys to talk. It shows only the latest exchange and
+reads the answer aloud when the question was spoken. Voice needs a working
+speech backend. Asked for an email, Jarvis fills in an editable draft that opens
+in your email app; the panel never sends anything itself.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with
