@@ -5,6 +5,7 @@ OpenAI, Anthropic, Google, MiniMax, DeepSeek, and Atlas Cloud API backends.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -20,7 +21,9 @@ from openjarvis.core.types import Message
 from openjarvis.engine._base import (
     EngineConnectionError,
     InferenceEngine,
-    messages_to_dicts,
+    anthropic_content,
+    image_media_type,
+    messages_to_openai_dicts,
 )
 from openjarvis.engine._stubs import StreamChunk
 
@@ -416,6 +419,22 @@ def _convert_tools_to_anthropic(
     return result
 
 
+def _google_user_parts(message: Message) -> List[Dict[str, Any]]:
+    """Return Gemini parts for a user message: any images, then the text."""
+    parts: List[Dict[str, Any]] = [
+        {
+            "inline_data": {
+                "mime_type": image_media_type(i),
+                "data": base64.b64decode(i),
+            }
+        }
+        for i in message.images or []
+    ]
+    if message.content or not parts:
+        parts.append({"text": message.content})
+    return parts
+
+
 def _convert_tools_to_google(
     openai_tools: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
@@ -591,7 +610,8 @@ class CloudEngine(InferenceEngine):
                     )
                 chat_msgs.append({"role": "assistant", "content": content_blocks})
             else:
-                chat_msgs.append({"role": m.role.value, "content": m.content})
+                content = anthropic_content(m) if m.images else m.content
+                chat_msgs.append({"role": m.role.value, "content": content})
         return system_text, chat_msgs
 
     @staticmethod
@@ -710,7 +730,7 @@ class CloudEngine(InferenceEngine):
         response_format = kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_completion_tokens": max_tokens,
             **kwargs,
         }
@@ -964,7 +984,7 @@ class CloudEngine(InferenceEngine):
             elif m.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": m.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(m)})
 
         from google.genai import types as genai_types
 
@@ -1072,7 +1092,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1132,7 +1152,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("atlascloud/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1203,7 +1223,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1255,7 +1275,7 @@ class CloudEngine(InferenceEngine):
         kwargs.pop("response_format", None)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -1431,7 +1451,7 @@ class CloudEngine(InferenceEngine):
             raise EngineConnectionError("OpenAI client not available")
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_completion_tokens": max_tokens,
             "stream": True,
             **kwargs,
@@ -1497,7 +1517,7 @@ class CloudEngine(InferenceEngine):
             elif m.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": m.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": m.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(m)})
 
         from google.genai import types as genai_types
 
@@ -1575,7 +1595,7 @@ class CloudEngine(InferenceEngine):
             elif message.role.value == "assistant":
                 contents.append({"role": "model", "parts": [{"text": message.content}]})
             else:
-                contents.append({"role": "user", "parts": [{"text": message.content}]})
+                contents.append({"role": "user", "parts": _google_user_parts(message)})
 
         from google.genai import types as genai_types
 
@@ -1684,7 +1704,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("openrouter/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1718,7 +1738,7 @@ class CloudEngine(InferenceEngine):
         actual_model = model.removeprefix("atlascloud/")
         create_kwargs: Dict[str, Any] = {
             "model": actual_model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1753,7 +1773,7 @@ class CloudEngine(InferenceEngine):
         temperature = min(temperature, 1.0)
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1779,7 +1799,7 @@ class CloudEngine(InferenceEngine):
             raise EngineConnectionError("DeepSeek client not available")
         create_kwargs: Dict[str, Any] = {
             "model": model,
-            "messages": messages_to_dicts(messages),
+            "messages": messages_to_openai_dicts(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
             "stream": True,
@@ -1825,7 +1845,7 @@ class CloudEngine(InferenceEngine):
             actual_model = model.removeprefix("openrouter/")
             create_kwargs: Dict[str, Any] = {
                 "model": actual_model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1837,7 +1857,7 @@ class CloudEngine(InferenceEngine):
                 raise EngineConnectionError("Atlas Cloud client not available")
             create_kwargs = {
                 "model": model.removeprefix("atlascloud/"),
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1851,7 +1871,7 @@ class CloudEngine(InferenceEngine):
             temperature = min(temperature, 1.0)
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1863,7 +1883,7 @@ class CloudEngine(InferenceEngine):
                 raise EngineConnectionError("DeepSeek client not available")
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_tokens": max_tokens,
                 "temperature": temperature,
                 "stream": True,
@@ -1875,7 +1895,7 @@ class CloudEngine(InferenceEngine):
                 raise EngineConnectionError("OpenAI client not available")
             create_kwargs = {
                 "model": model,
-                "messages": messages_to_dicts(messages),
+                "messages": messages_to_openai_dicts(messages),
                 "max_completion_tokens": max_tokens,
                 "stream": True,
                 **kwargs,

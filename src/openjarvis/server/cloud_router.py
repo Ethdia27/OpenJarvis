@@ -17,6 +17,11 @@ import httpx
 from openjarvis.core.ollama_host import ollama_host_from_env
 from openjarvis.core.paths import get_config_dir
 from openjarvis.core.types import Message
+from openjarvis.engine._base import (
+    anthropic_content,
+    image_media_type,
+    openai_content,
+)
 
 # ---------------------------------------------------------------------------
 # Key / provider detection
@@ -122,7 +127,7 @@ def _to_openai_msgs(messages: Sequence[Message]) -> list[dict[str, Any]]:
     out = []
     for m in messages:
         role = m.role.value if hasattr(m.role, "value") else str(m.role)
-        out.append({"role": role, "content": m.content or ""})
+        out.append({"role": role, "content": openai_content(m)})
     return out
 
 
@@ -139,7 +144,7 @@ def _to_anthropic_msgs(
         else:
             # Anthropic only allows "user" and "assistant"
             ar = "user" if role != "assistant" else "assistant"
-            chat.append({"role": ar, "content": m.content or ""})
+            chat.append({"role": ar, "content": anthropic_content(m)})
     return system_text, chat
 
 
@@ -156,7 +161,13 @@ def _to_google_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
         elif role == "assistant":
             contents.append({"role": "model", "parts": [{"text": m.content or ""}]})
         else:
-            contents.append({"role": "user", "parts": [{"text": m.content or ""}]})
+            parts: list[dict[str, Any]] = [
+                {"inline_data": {"mime_type": image_media_type(i), "data": i}}
+                for i in m.images or []
+            ]
+            if m.content or not parts:
+                parts.append({"text": m.content or ""})
+            contents.append({"role": "user", "parts": parts})
     return contents
 
 
@@ -325,7 +336,15 @@ async def stream_local(
     """Stream tokens directly from Ollama, bypassing the engine system."""
     payload = {
         "model": model,
-        "messages": _to_openai_msgs(messages),
+        # Ollama takes images beside the text, not as content parts.
+        "messages": [
+            {
+                "role": getattr(m.role, "value", m.role),
+                "content": m.content or "",
+                **({"images": m.images} if m.images else {}),
+            }
+            for m in messages
+        ],
         "stream": True,
         # Disable extended thinking (Qwen3.5 etc.) — when enabled all tokens
         # go into the 'thinking' field and 'content' stays empty.

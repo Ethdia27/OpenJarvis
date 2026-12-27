@@ -54,6 +54,7 @@ def _to_messages(chat_messages) -> list[Message]:
                 ]
                 or None,
                 tool_call_id=m.tool_call_id,
+                images=m.images,
             )
         )
     return messages
@@ -165,6 +166,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
     use_server_agent = (
         agent is not None
         and not request_body.tools
+        # Agents take text only, so a question with a picture goes straight
+        # to the model.
+        and not any(m.images for m in request_body.messages)
         and (not request_body.stream or bool(getattr(agent, "_tools", None)))
     )
 
@@ -233,6 +237,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            images=msg.images,
                         )
                     )
                 request_body.messages = new_msgs

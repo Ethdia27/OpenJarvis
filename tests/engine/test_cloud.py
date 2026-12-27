@@ -1048,3 +1048,24 @@ class TestCloudEngineDeepSeek:
             engine.generate(
                 [Message(role=Role.USER, content="Hi")], model="deepseek-v4-pro"
             )
+
+
+def test_images_are_converted_for_hosted_apis() -> None:
+    import base64
+
+    from openjarvis.core.types import Message, Role
+    from openjarvis.engine._base import messages_to_openai_dicts
+    from openjarvis.engine.cloud import _google_user_parts
+
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+    message = Message(role=Role.USER, content="hi", images=[png])
+
+    sent = messages_to_openai_dicts([message, Message(role=Role.USER, content="b")])
+    assert "images" not in sent[0]
+    assert sent[0]["content"][0]["image_url"]["url"] == f"data:image/png;base64,{png}"
+    assert sent[1] == {"role": "user", "content": "b"}
+
+    parts = _google_user_parts(message)
+    assert parts[0]["inline_data"]["mime_type"] == "image/png"
+    assert parts[0]["inline_data"]["data"].startswith(b"\x89PNG")
+    assert parts[1] == {"text": "hi"}

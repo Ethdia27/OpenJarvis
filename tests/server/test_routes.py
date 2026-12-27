@@ -911,6 +911,39 @@ def _identity_config():
     return cfg
 
 
+class TestImages:
+    """A question with a picture must reach the model with the picture."""
+
+    @pytest.mark.parametrize("stream", [True, False])
+    @pytest.mark.parametrize("memory", [True, False])
+    def test_image_skips_the_text_only_agent(self, stream, memory):
+        captured: list = []
+        engine = _make_capturing_engine(captured)
+        agent = _make_agent()
+        agent._tools = [MagicMock()]
+        config = _identity_config()
+        config.agent.context_from_memory = memory
+        client = TestClient(
+            create_app(engine, "test-model", agent=agent, config=config)
+        )
+
+        resp = client.post(
+            "/v1/chat/completions",
+            json={
+                "model": "test-model",
+                "stream": stream,
+                "messages": [
+                    {"role": "user", "content": "Best move?", "images": ["/9j/AA=="]}
+                ],
+            },
+        )
+
+        assert resp.status_code == 200
+        agent.run.assert_not_called()
+        sent = captured[0] if stream else engine.generate.call_args.args[0]
+        assert sent[-1].images == ["/9j/AA=="]
+
+
 class TestIdentityPromptInjection:
     """Regression for #540.
 
