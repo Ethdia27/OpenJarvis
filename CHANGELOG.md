@@ -67,6 +67,10 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 
 ### Fixed
 
+**`jarvis serve` keeps your OpenRouter model** — a configured OpenRouter model
+missing from the short built-in list was replaced by `openrouter/auto`. It is now
+used as configured.
+
 **A missing cloud API key no longer sends prompts to NVIDIA.** NVIDIA's hosted
 model list is public, so the `nim` engine counted as available without
 `NIM_API_KEY`. When the configured cloud engine had no key, `jarvis chat`
