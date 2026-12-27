@@ -101,6 +101,10 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 
 ### Fixed
 
+**OpenRouter is a proper choice in the desktop app** — Settings showed a hosted
+model as "LM Studio" at `localhost:1234`, and saving that page replaced it, so
+the app no longer started. Settings and the setup screen now offer OpenRouter.
+
 **Quitting the desktop app stops its server** — on macOS and Linux the server
 could keep running after the app quit and hold port 8000.
 

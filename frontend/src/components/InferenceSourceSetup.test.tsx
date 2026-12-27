@@ -25,6 +25,7 @@ describe('first-run inference source navigation', () => {
     const html = renderToStaticMarkup(<InferenceSourceChooser onChoose={vi.fn()} />);
 
     expect(html).toContain('Local Ollama');
+    expect(html).toContain('OpenRouter');
     expect(html).toContain('OpenAI-compatible server');
     expect(html).toContain('Nothing is installed, started, or downloaded until you confirm');
     expect(html).not.toContain('Starting local setup');
@@ -53,6 +54,19 @@ describe('first-run inference source navigation', () => {
     expect(html).toMatch(/aria-label="Model ID"[^>]*required/);
     expect(html).toContain('Ollama will not start or download models');
     expect(html).toContain('Cancel');
+  });
+
+  it('sets up OpenRouter without asking for a server', () => {
+    expect(inferenceSetupReducer('choose', 'choose_cloud')).toBe('cloud');
+    const html = renderToStaticMarkup(
+      <CustomEndpointSetup hosted onCancel={vi.fn()} onConfirm={vi.fn()} />,
+    );
+
+    expect(html).toContain('Connect OpenRouter');
+    expect(html).toContain('OpenRouter key');
+    expect(html).toMatch(/aria-label="Model ID"[^>]*value="openrouter\//);
+    expect(html).not.toContain('Server URL');
+    expect(html).not.toContain('LM Studio');
   });
 
   it('renders a source-change recovery action with a guarded busy state', () => {

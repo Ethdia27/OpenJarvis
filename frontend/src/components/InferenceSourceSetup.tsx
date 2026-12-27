@@ -1,5 +1,5 @@
 import { useReducer, useState, type FormEvent } from 'react';
-import { ArrowLeft, Cpu, Download, Loader2, Server, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Cloud, Cpu, Download, Loader2, Server, ShieldCheck } from 'lucide-react';
 import {
   resetInferenceSource,
   stageInferenceSource,
@@ -7,8 +7,8 @@ import {
   type InferenceSource,
 } from '../lib/api';
 
-export type InferenceSetupStep = 'choose' | 'ollama' | 'custom';
-export type InferenceSetupAction = 'choose_ollama' | 'choose_custom' | 'back';
+export type InferenceSetupStep = 'choose' | 'ollama' | 'cloud' | 'custom';
+export type InferenceSetupAction = 'choose_ollama' | 'choose_cloud' | 'choose_custom' | 'back';
 export type InferenceSourceSubmission = InferenceSource & { apiKey?: string };
 
 /** Pure navigation state: merely inspecting a source can never start setup. */
@@ -19,6 +19,8 @@ export function inferenceSetupReducer(
   switch (action) {
     case 'choose_ollama':
       return 'ollama';
+    case 'choose_cloud':
+      return 'cloud';
     case 'choose_custom':
       return 'custom';
     case 'back':
@@ -83,7 +85,7 @@ function SetupFrame({ children }: { children: React.ReactNode }) {
 export function InferenceSourceChooser({
   onChoose,
 }: {
-  onChoose: (source: 'ollama' | 'custom') => void;
+  onChoose: (source: 'ollama' | 'cloud' | 'custom') => void;
 }) {
   return (
     <SetupFrame>
@@ -101,6 +103,22 @@ export function InferenceSourceChooser({
             </span>
             <span className="block text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
               Run models on this computer. Requires a separate confirmation before Ollama starts or a model downloads.
+            </span>
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onChoose('cloud')}
+          className="flex items-start gap-4 p-4 rounded-xl text-left transition-all cursor-pointer"
+          style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+        >
+          <Cloud size={22} className="shrink-0 mt-0.5" style={{ color: 'var(--color-accent)' }} />
+          <span>
+            <span className="block text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+              OpenRouter
+            </span>
+            <span className="block text-xs mt-1" style={{ color: 'var(--color-text-secondary)' }}>
+              Use a model online with your OpenRouter key. Some models are free. What you ask is sent to OpenRouter.
             </span>
           </span>
         </button>
@@ -230,16 +248,19 @@ function SetupError({ message }: { message: string }) {
 export function CustomEndpointSetup({
   onCancel,
   onConfirm,
+  hosted = false,
   busy = false,
   error = '',
 }: {
   onCancel: () => void;
   onConfirm: (source: InferenceSourceSubmission) => void;
+  /** OpenRouter: no server of its own, only a model and a key. */
+  hosted?: boolean;
   busy?: boolean;
   error?: string;
 }) {
   const [host, setHost] = useState('http://localhost:1234/v1');
-  const [model, setModel] = useState('');
+  const [model, setModel] = useState(hosted ? 'openrouter/google/gemma-4-31b-it:free' : '');
   const [engine, setEngine] = useState('lmstudio');
   const [apiKey, setApiKey] = useState('');
 
@@ -247,9 +268,9 @@ export function CustomEndpointSetup({
     event.preventDefault();
     onConfirm({
       kind: 'custom',
-      host: host.trim(),
+      host: hosted ? undefined : host.trim(),
       model: model.trim(),
-      engine,
+      engine: hosted ? 'cloud' : engine,
       apiKey: apiKey.trim() || undefined,
     });
   };
@@ -266,13 +287,13 @@ export function CustomEndpointSetup({
       <form onSubmit={submit} className="flex flex-col gap-4">
         <div>
           <h2 className="text-base font-semibold mb-1" style={{ color: 'var(--color-text)' }}>
-            Connect your server
+            {hosted ? 'Connect OpenRouter' : 'Connect your server'}
           </h2>
           <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
             OpenJarvis will connect only after you submit this form. Ollama will not start or download models.
           </p>
         </div>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        {!hosted && <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
           Server URL
           <input
             aria-label="Server URL"
@@ -283,7 +304,7 @@ export function CustomEndpointSetup({
             className="block w-full mt-1.5 px-3 py-2 rounded-lg text-sm outline-none"
             style={fieldStyle}
           />
-        </label>
+        </label>}
         <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
           Model ID
           <input
@@ -297,7 +318,7 @@ export function CustomEndpointSetup({
             style={fieldStyle}
           />
         </label>
-        <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
+        {!hosted && <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
           Server type
           <select
             aria-label="Server type"
@@ -312,9 +333,9 @@ export function CustomEndpointSetup({
             <option value="llamacpp">llama.cpp</option>
             <option value="mlx">MLX</option>
           </select>
-        </label>
+        </label>}
         <label className="text-xs font-medium" style={{ color: 'var(--color-text-secondary)' }}>
-          API key (optional)
+          {hosted ? 'OpenRouter key (leave empty if already saved)' : 'API key (optional)'}
           <input
             aria-label="API key"
             type="password"
@@ -328,7 +349,7 @@ export function CustomEndpointSetup({
         {error && <SetupError message={error} />}
         <button
           type="submit"
-          disabled={busy || !host.trim() || !model.trim()}
+          disabled={busy || (!hosted && !host.trim()) || !model.trim()}
           className="w-full py-3 px-4 rounded-xl font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
           style={{ background: 'var(--color-accent)', color: 'white' }}
         >
@@ -367,9 +388,10 @@ export function InferenceSourceSetup({ onStarted }: { onStarted: () => void }) {
       />
     );
   }
-  if (step === 'custom') {
+  if (step === 'cloud' || step === 'custom') {
     return (
       <CustomEndpointSetup
+        hosted={step === 'cloud'}
         busy={busy}
         error={error}
         onCancel={() => dispatch('back')}
@@ -379,7 +401,7 @@ export function InferenceSourceSetup({ onStarted }: { onStarted: () => void }) {
   }
   return (
     <InferenceSourceChooser
-      onChoose={(source) => dispatch(source === 'ollama' ? 'choose_ollama' : 'choose_custom')}
+      onChoose={(source) => dispatch(`choose_${source}`)}
     />
   );
 }

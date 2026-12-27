@@ -2365,6 +2365,10 @@ fn validate_cloud_key_name(key_name: &str) -> Result<(), String> {
 }
 
 fn engine_api_key_name(engine: &str) -> String {
+    // The setup screen offers OpenRouter as the hosted source.
+    if engine == "cloud" {
+        return "OPENROUTER_API_KEY".into();
+    }
     let normalized: String = engine
         .chars()
         .map(|ch| {
@@ -2629,6 +2633,23 @@ async fn get_inference_source() -> Result<InferenceConfig, String> {
     Ok(read_inference_config())
 }
 
+/// Reject a source that cannot work, and drop the server URL of a hosted one:
+/// it has none, and boot would wait for that server.
+fn check_inference_source(cfg: &mut InferenceConfig) -> Result<(), String> {
+    if !matches!(cfg.kind, SourceKind::Custom) {
+        return Ok(());
+    }
+    if uses_hosted_engine(cfg) {
+        cfg.host = None;
+    } else if cfg.host.is_none() {
+        return Err("A server URL is required for a custom endpoint.".into());
+    }
+    if cfg.model.as_deref().unwrap_or("").is_empty() {
+        return Err("A model name is required for a custom endpoint.".into());
+    }
+    Ok(())
+}
+
 /// Persist the chosen inference source. `host` is normalized to a bare base
 /// URL. For custom endpoints, an optional API key is stored in secure desktop
 /// storage under `<ENGINE>_API_KEY`. Applies on next app launch.
@@ -2646,7 +2667,7 @@ async fn set_inference_source(
         "custom" => SourceKind::Custom,
         other => return Err(format!("Unknown inference source kind: {:?}", other)),
     };
-    let cfg = InferenceConfig {
+    let mut cfg = InferenceConfig {
         kind,
         confirmed: !pending.unwrap_or(false),
         model: model.filter(|m| !m.is_empty()),
@@ -2656,14 +2677,7 @@ async fn set_inference_source(
     let api_key = api_key
         .map(|key| key.trim().to_string())
         .filter(|key| !key.is_empty());
-    if let SourceKind::Custom = cfg.kind {
-        if cfg.host.is_none() {
-            return Err("A server URL is required for a custom endpoint.".into());
-        }
-        if cfg.model.as_deref().unwrap_or("").is_empty() {
-            return Err("A model name is required for a custom endpoint.".into());
-        }
-    }
+    check_inference_source(&mut cfg)?;
 
     let store = SystemInferenceCredentialStore;
     if cfg.confirmed {
@@ -4781,6 +4795,27 @@ mod tests {
         std::fs::write(started, "started").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         std::fs::write(completed, "completed").unwrap();
+    }
+
+    #[test]
+    fn hosted_source_needs_a_model_but_no_server() {
+        let mut cfg = InferenceConfig {
+            kind: SourceKind::Custom,
+            engine: Some("cloud".into()),
+            model: Some("openrouter/a/b:free".into()),
+            host: Some("http://localhost:1234".into()),
+            ..Default::default()
+        };
+        super::check_inference_source(&mut cfg).unwrap();
+        assert_eq!(cfg.host, None);
+        assert_eq!(super::engine_api_key_name("cloud"), "OPENROUTER_API_KEY");
+
+        cfg.model = None;
+        assert!(super::check_inference_source(&mut cfg).is_err());
+
+        cfg.engine = Some("lmstudio".into());
+        cfg.model = Some("m".into());
+        assert!(super::check_inference_source(&mut cfg).is_err());
     }
 
     #[cfg(unix)]

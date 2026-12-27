@@ -336,7 +336,7 @@ export function SettingsPage() {
     try { return parseInt(localStorage.getItem('openjarvis-memory-max-tokens') || '2048'); } catch { return 2048; }
   });
 
-  const [srcKind, setSrcKind] = useState<InferenceSource['kind']>('ollama');
+  const [srcKind, setSrcKind] = useState<InferenceSource['kind'] | 'cloud'>('ollama');
   const [customHost, setCustomHost] = useState('http://localhost:1234/v1');
   const [customModel, setCustomModel] = useState('');
   const [customEngine, setCustomEngine] = useState('lmstudio');
@@ -345,6 +345,12 @@ export function SettingsPage() {
 
   useEffect(() => {
     getInferenceSource().then((s) => {
+      // A hosted model is stored as a custom source without a server URL.
+      if (s.kind === 'custom' && s.engine === 'cloud') {
+        setSrcKind('cloud');
+        if (s.model) setCustomModel(s.model);
+        return;
+      }
       setSrcKind(s.kind);
       if (s.host) setCustomHost(s.host);
       if (s.model) setCustomModel(s.model);
@@ -354,7 +360,9 @@ export function SettingsPage() {
 
   const saveSource = useCallback(async () => {
     try {
-      if (srcKind === 'custom') {
+      if (srcKind === 'cloud') {
+        await setInferenceSource({ kind: 'custom', engine: 'cloud', model: customModel.trim() });
+      } else if (srcKind === 'custom') {
         await setInferenceSource({ kind: 'custom', host: customHost, model: customModel, engine: customEngine, apiKey: customKey || undefined });
       } else {
         await setInferenceSource({ kind: 'ollama' });
@@ -590,14 +598,22 @@ export function SettingsPage() {
             <SettingRow label="Source" description="Where the app runs models. Applies after restart.">
               <select
                 value={srcKind}
-                onChange={(e) => { setSrcKind(e.target.value as InferenceSource['kind']); setSrcMsg(''); }}
+                onChange={(e) => { setSrcKind(e.target.value as InferenceSource['kind'] | 'cloud'); setSrcMsg(''); }}
                 className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
                 style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
               >
                 <option value="ollama">Bundled Ollama (default)</option>
+                <option value="cloud">OpenRouter or another cloud service</option>
                 <option value="custom">Custom OpenAI-compatible server</option>
               </select>
             </SettingRow>
+            {srcKind === 'cloud' && (
+              <SettingRow label="Model" description="Uses the key saved under API Keys below">
+                <input type="text" aria-label="Cloud model" value={customModel} onChange={(e) => { setCustomModel(e.target.value); setSrcMsg(''); }} placeholder="openrouter/google/gemma-4-31b-it:free"
+                  className="text-sm px-3 py-1.5 rounded-lg outline-none w-56"
+                  style={{ background: 'var(--color-bg-secondary)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }} />
+              </SettingRow>
+            )}
             {srcKind === 'custom' && (
               <>
                 <SettingRow label="Server URL" description="e.g. LM Studio: http://localhost:1234/v1">
