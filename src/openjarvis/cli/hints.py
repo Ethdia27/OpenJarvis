@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from typing import Optional
 
 
@@ -27,6 +28,24 @@ def hint_no_engine(engine_name: Optional[str] = None) -> str:
         "  [dim]To use a remote engine:[/dim]\n"
         f"    [cyan]jarvis config set engine.{name}.host http://<remote-ip>:<port>[/cyan]\n"
         f"    [dim]or[/dim] [cyan]export OLLAMA_HOST=http://<remote-ip>:11434[/cyan]"
+    )
+
+
+def hint_missing_cloud_key(
+    engine_name: Optional[str], model_name: Optional[str]
+) -> Optional[str]:
+    """Return a suggestion when the cloud engine lacks the key *model_name* needs."""
+    if engine_name != "cloud" or not model_name:
+        return None
+    from openjarvis.engine.cloud import api_key_env_vars
+
+    env_vars = api_key_env_vars(model_name)
+    if not env_vars or any(os.environ.get(name) for name in env_vars):
+        return None
+    return (
+        f"[yellow]Hint:[/yellow] {' or '.join(env_vars)} is not set in this "
+        f"terminal, and the model '{model_name}' needs it.\n"
+        "  Set it, then run this command again."
     )
 
 

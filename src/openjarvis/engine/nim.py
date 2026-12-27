@@ -7,6 +7,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Dict, List
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -286,7 +287,18 @@ class NIMEngine(InferenceEngine):
         data = resp.json()
         return [m["id"] for m in data.get("data", [])]
 
+    def _missing_hosted_key(self) -> bool:
+        """Return True for NVIDIA's hosted endpoint with no API key set."""
+        hosted = urlsplit(self._default_host).hostname
+        return self._api_key is None and urlsplit(self._host).hostname == hosted
+
     def health(self) -> bool:
+        # The hosted model list is public, so probing it without a key succeeds
+        # even though every request would fail. Reporting healthy there made
+        # engine fallback send prompts to NVIDIA for users who never set it up.
+        if self._missing_hosted_key():
+            logger.debug("NIM_API_KEY is not set; hosted NIM is unavailable")
+            return False
         try:
             resp = self._client.get(
                 f"{self._api_prefix}/health/ready",

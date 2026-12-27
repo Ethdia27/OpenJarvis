@@ -168,17 +168,31 @@ def chat(
 
     register_builtin_models()
 
-    resolved = get_engine(config, engine_key)
-    if resolved is None:
-        console.print("[red]No inference engine available.[/red]")
-        sys.exit(1)
-
-    engine_name, engine = resolved
     from openjarvis.cli._model_switch import (
+        SMART_MODEL_TOKEN,
         interactive_pick_model,
         resolve_chat_cli_model,
         tty_wants_model_picker,
+        variant_preset_model,
     )
+    from openjarvis.cli.hints import hint_missing_cloud_key
+
+    requested_engine = engine_key or config.engine.default
+    resolved = get_engine(config, engine_key)
+    if resolved is None:
+        console.print("[red]No inference engine available.[/red]")
+        wanted = (model_name or "").strip()
+        if not wanted or wanted.lower() == SMART_MODEL_TOKEN:
+            wanted = (
+                variant_preset_model(config, "chat")
+                or config.intelligence.default_model
+            )
+        key_hint = hint_missing_cloud_key(requested_engine, wanted)
+        if key_hint:
+            console.print(key_hint)
+        sys.exit(1)
+
+    engine_name, engine = resolved
 
     model = ""
     if tty_wants_model_picker(pick_model):
@@ -201,6 +215,10 @@ def chat(
     if not model:
         console.print("[red]No model available.[/red]")
         sys.exit(1)
+    if engine_name != requested_engine:
+        key_hint = hint_missing_cloud_key(requested_engine, model)
+        if key_hint:
+            console.print(f"{key_hint}\n  Using '{engine_name}' instead.\n")
 
     from openjarvis.cli._runtime_panel import (
         ChatRuntimeOptions,

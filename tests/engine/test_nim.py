@@ -219,3 +219,42 @@ class TestCloudReporting:
         monkeypatch.setenv("NIM_HOST", "http://localhost:9000")
 
         assert NIMEngine().is_cloud is False
+
+
+@pytest.mark.respx(assert_all_called=False)
+@pytest.mark.parametrize("host", [None, "https://INTEGRATE.api.nvidia.com/"])
+def test_hosted_endpoint_without_key_is_unavailable(
+    respx_mock, monkeypatch, host
+) -> None:
+    """NVIDIA's public model list must not make a keyless engine look usable."""
+    monkeypatch.delenv("NIM_API_KEY", raising=False)
+    monkeypatch.delenv("NIM_HOST", raising=False)
+    hosted = "https://integrate.api.nvidia.com/v1"
+    respx_mock.get(f"{hosted}/health/ready").mock(return_value=httpx.Response(404))
+    models = respx_mock.get(f"{hosted}/models").mock(return_value=httpx.Response(200))
+    engine = NIMEngine(host=host)
+
+    assert engine.health() is False
+    assert not models.called
+    engine.close()
+
+
+def test_hosted_endpoint_with_key_is_available(respx_mock, monkeypatch) -> None:
+    monkeypatch.setenv("NIM_API_KEY", "secret-token")
+    monkeypatch.delenv("NIM_HOST", raising=False)
+    hosted = "https://integrate.api.nvidia.com/v1"
+    respx_mock.get(f"{hosted}/health/ready").mock(return_value=httpx.Response(404))
+    respx_mock.get(f"{hosted}/models").mock(return_value=httpx.Response(200))
+    engine = NIMEngine()
+
+    assert engine.health() is True
+    engine.close()
+
+
+def test_self_hosted_endpoint_needs_no_key(respx_mock, monkeypatch) -> None:
+    monkeypatch.delenv("NIM_API_KEY", raising=False)
+    respx_mock.get(f"{_HOST}/v1/health/ready").mock(return_value=httpx.Response(200))
+    engine = NIMEngine(host=_HOST)
+
+    assert engine.health() is True
+    engine.close()
