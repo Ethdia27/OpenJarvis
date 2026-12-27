@@ -1085,3 +1085,66 @@ def test_mac_without_kokoro_speaks_with_its_own_voice(monkeypatch):
     backend = get_tts_backend("kokoro", attempted={"kokoro"})
     assert backend.backend_id == "macos_say"
     assert default_voice_for(backend.backend_id) == "Daniel"
+
+
+# ---------------------------------------------------------------------------
+# OpenRouter
+# ---------------------------------------------------------------------------
+
+
+def _openrouter_reply(monkeypatch, **reply):
+    import httpx
+
+    sent = {}
+
+    def fake_post(url, **kwargs):
+        sent.update(url=url, **kwargs)
+        return httpx.Response(200, request=httpx.Request("POST", url), **reply)
+
+    monkeypatch.setattr(httpx, "post", fake_post)
+    return sent
+
+
+def test_openrouter_wraps_raw_samples_as_wav(monkeypatch):
+    import io
+    import wave
+
+    from openjarvis.speech.openrouter_tts import OpenRouterTTSBackend
+
+    sent = _openrouter_reply(
+        monkeypatch,
+        content=b"\1\0" * 48000,
+        headers={"content-type": "audio/pcm;rate=48000;channels=1"},
+    )
+    result = OpenRouterTTSBackend(api_key="k").synthesize("Hello", voice_id="")
+
+    assert sent["url"] == "https://openrouter.ai/api/v1/audio/speech"
+    assert sent["json"]["input"] == "Hello"
+    assert sent["json"]["voice"].startswith("en-GB-Harry")
+    assert sent["json"]["response_format"] == "pcm"
+    with wave.open(io.BytesIO(result.audio)) as wav:
+        assert (wav.getframerate(), wav.getnframes()) == (48000, 48000)
+    assert result.duration_seconds == 1.0
+
+
+def test_openrouter_rejects_a_reply_that_is_not_speech(monkeypatch):
+    from openjarvis.speech.openrouter_tts import OpenRouterTTSBackend
+
+    _openrouter_reply(monkeypatch, json={"error": "no"})
+    with pytest.raises(RuntimeError, match="no speech"):
+        OpenRouterTTSBackend(api_key="k").synthesize("Hello")
+
+
+def test_openrouter_is_used_only_when_chosen(monkeypatch):
+    from openjarvis.core.config import JarvisConfig
+    from openjarvis.speech import _tts_discovery, openrouter_tts
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    TTSRegistry.register_value("openrouter", openrouter_tts.OpenRouterTTSBackend)
+    assert _tts_discovery.get_tts_backend("kokoro") is None
+
+    config = JarvisConfig()
+    config.speech.tts_backend = "openrouter"
+    backend, voice, _ = _tts_discovery.voice_preferences(config)
+    assert _tts_discovery.get_tts_backend(backend).backend_id == "openrouter"
+    assert voice.startswith("en-GB-Harry")

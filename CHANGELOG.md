@@ -31,6 +31,11 @@ tried after Kokoro and before any paid service, and uses the Daniel voice, in
 its enhanced version when that has been downloaded. The quick panel closes once
 an answer has been read out, unless you are using it or have a draft to review.
 
+**Natural voices through OpenRouter** — `jarvis config set speech.tts_backend
+openrouter` speaks answers with a natural British voice, using the OpenRouter key
+you chat with. Each spoken answer is sent to OpenRouter and billed, so it is
+never chosen automatically. If it fails, the server speaks with a local voice.
+
 **Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
 app, installs it, and hands over a hosted model and its key. The desktop app can
 now start with the `cloud` engine without a local endpoint.

@@ -70,12 +70,12 @@ class TextToSpeechTool(BaseTool):
         if not voice_id or not backend_key:
             try:
                 from openjarvis.core.config import load_config
+                from openjarvis.speech._tts_discovery import voice_preferences
 
-                speech = getattr(load_config(), "speech", None)
-                if not backend_key:
-                    backend_key = getattr(speech, "tts_backend", "") or ""
-                if not voice_id and backend_key == getattr(speech, "tts_backend", None):
-                    voice_id = getattr(speech, "voice_id", "") or ""
+                preferred, preferred_voice, _ = voice_preferences(load_config())
+                backend_key = backend_key or preferred
+                if not voice_id and backend_key == preferred:
+                    voice_id = preferred_voice
             except Exception:
                 pass
         backend_key = backend_key or "cartesia"
