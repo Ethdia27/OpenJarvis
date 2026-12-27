@@ -520,7 +520,7 @@ async function ask(spoken){
 function stopAll(){if(abort)abort.abort();hush()}
 
 // --- speaking: only when the question was spoken ---
-let audio=null,voice=0;
+let audio=null,voice=0,touched=false;
 async function speak(text){
   if(!text)return;
   const mine=++voice;
@@ -531,8 +531,15 @@ async function speak(text){
     const url=URL.createObjectURL(await r.blob());
     if(mine!==voice||state!=='idle'){URL.revokeObjectURL(url);return}
     audio=new Audio(url);
-    audio.onended=audio.onerror=()=>{if(mine===voice)hush()};
-    setState('speaking');
+    audio.onerror=()=>{if(mine===voice)hush()};
+    // Heard to the end, the panel is done, unless the user is busy in it or
+    // there is a draft to review.
+    audio.onended=()=>{
+      if(mine!==voice)return;
+      hush();
+      if(!touched&&!input.value&&!parseDraft(messages.at(-1)?.content||''))close();
+    };
+    touched=false;setState('speaking');
     await audio.play();
   }catch{if(mine===voice)hush()}
 }
@@ -643,6 +650,7 @@ panel.addEventListener('pointerdown',e=>{
 });
 
 // --- controls ---
+for(const type of ['pointerdown','keydown','wheel'])document.addEventListener(type,()=>{touched=true},true);
 function syncInput(){const t=!!input.value.trim();$('send').hidden=!t;$('mic').hidden=t}
 function setEye(on){
   $('eye').setAttribute('aria-pressed',String(on));

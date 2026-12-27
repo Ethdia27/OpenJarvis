@@ -22,7 +22,10 @@ setup() {
     stub uname 'case "$1" in -m) echo arm64 ;; *) echo "${FAKE_OS:-Darwin}" ;; esac'
     stub xcode-select 'exit "${XCODE_EXIT:-0}"'
     stub pgrep 'exit "${APP_RUNNING:-1}"'
-    stub curl 'exit "${PORT_BUSY:-7}"'
+    stub curl 'exit 0'
+    # The port stays busy until the process holding it is killed.
+    stub lsof '[[ -z "$SERVER_PID" ]] || ! kill -0 "$SERVER_PID" 2>/dev/null || echo "$SERVER_PID"'
+    stub ps 'echo "$SERVER_COMMAND"'
     stub cargo 'exit 0'
     stub node 'exit 0'
     stub npm 'exit 0'
@@ -78,6 +81,17 @@ teardown() {
     [ "$(cat "$ROOT"/frontend/src-tauri/target/previous-app-*/OpenJarvis.app/version)" = old ]
 }
 
+@test "stops a server the app left running, and carries on" {
+    sleep 60 3>&- &
+    left=$!
+    SERVER_PID=$left SERVER_COMMAND="$ROOT/.venv/bin/python $ROOT/.venv/bin/jarvis serve --port 8000" \
+        run bash "$SCRIPT"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    ! kill -0 "$left" 2>/dev/null
+    [ -d "$OPENJARVIS_APP_DIR/OpenJarvis.app" ]
+}
+
 @test "stops before changing anything when it cannot continue" {
     FAKE_OS=Linux run bash "$SCRIPT"
     [ "$status" -eq 1 ]
@@ -86,9 +100,11 @@ teardown() {
     [[ "$output" == *"developer tools"* ]]
     APP_RUNNING=0 run bash "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"Quit it"* ]]
-    PORT_BUSY=0 run bash "$SCRIPT"
+    [[ "$output" == *"OpenJarvis is open"* ]]
+    sleep 60 3>&- &
+    SERVER_PID=$! SERVER_COMMAND="python other.py serve " run bash "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"port 8000"* ]]
+    [[ "$output" == *"port 8000: python other.py"* ]]
+    kill "$!"
     ! grep -q "^uv\|^npx" "$LOG"
 }

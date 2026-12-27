@@ -412,6 +412,15 @@ struct ChildHandle {
 
 impl ChildHandle {
     async fn kill(&mut self) {
+        // `uv run` starts the server as its own child, so killing only the
+        // process we spawned would leave the server running on its port. Ask
+        // the whole group to stop, then force whatever is left.
+        #[cfg(unix)]
+        if let Some(group) = self.child.id().and_then(|id| i32::try_from(id).ok()) {
+            unsafe { libc::kill(-group, libc::SIGTERM) };
+            let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
         let _ = self.child.kill().await;
     }
 }
@@ -425,6 +434,9 @@ impl ChildHandle {
 /// `kill_on_drop(true)` before `output()`).
 fn spawn_owned_child(cmd: &mut tokio::process::Command) -> std::io::Result<tokio::process::Child> {
     cmd.kill_on_drop(true);
+    // Its own group, so `ChildHandle::kill` can reach what it starts.
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd.spawn()
 }
 
@@ -3616,11 +3628,16 @@ mod native_overlay {
         let nil: *mut Object = std::ptr::null_mut();
         let _: () = msg_send![panel, orderOut: nil];
 
-        // Give focus back to whatever app was frontmost before.
+        // Give focus back to whatever app was frontmost before, unless the user
+        // has moved on to another one: the panel can also close by itself.
+        let app: *mut Object = msg_send![class!(NSApplication), sharedApplication];
+        let active: BOOL = msg_send![app, isActive];
         let prev = PREV_APP.swap(0, Ordering::SeqCst);
         if prev != 0 {
             let prev_app = prev as *mut Object;
-            let _: BOOL = msg_send![prev_app, activateWithOptions: 2_u64];
+            if active != NO {
+                let _: BOOL = msg_send![prev_app, activateWithOptions: 2_u64];
+            }
             let _: () = msg_send![prev_app, release];
         }
     }
@@ -3821,10 +3838,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building OpenJarvis Desktop")
         .run(move |_app, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let b = backend.clone();
-                tauri::async_runtime::spawn(async move {
-                    b.lock().await.stop_all().await;
+            // The process ends when this returns, so wait for the children.
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(async {
+                    backend.lock().await.stop_all().await;
                 });
             }
         });
@@ -4764,6 +4781,34 @@ mod tests {
         std::fs::write(started, "started").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(500));
         std::fs::write(completed, "completed").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_a_child_also_stops_what_it_started() {
+        let root =
+            std::env::temp_dir().join(format!("openjarvis-child-group-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (started, survived) = (root.join("started"), root.join("survived"));
+
+        // Like `uv run jarvis serve`: a parent waiting on the real worker.
+        let mut cmd = tokio::process::Command::new("/bin/sh");
+        cmd.arg("-c")
+            .arg(r#"(trap "" TERM; touch "$0"; sleep 1; touch "$1") & wait"#)
+            .arg(&started)
+            .arg(&survived);
+        let mut handle = super::ChildHandle {
+            child: spawn_owned_child(&mut cmd).unwrap(),
+        };
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        handle.kill().await;
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let left_running = survived.exists();
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!left_running);
     }
 
     #[tokio::test]

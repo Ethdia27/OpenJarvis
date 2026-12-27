@@ -29,11 +29,27 @@ if ! xcode-select -p >/dev/null 2>&1; then
     xcode-select --install >/dev/null 2>&1 || true
     die "Apple's developer tools are missing. Click Install in the window that opened, wait for it to finish, then run this again."
 fi
-if pgrep -x openjarvis-desktop >/dev/null 2>&1; then
-    die "OpenJarvis is open. Quit it, then run this again."
+# Matched by path: macOS cuts long program names short, so a name can miss.
+if pgrep -f "$APP_NAME/Contents/MacOS/" >/dev/null 2>&1; then
+    die "OpenJarvis is open. Click its icon in the menu bar, choose Quit OpenJarvis, then run this again."
 fi
-if curl -s -o /dev/null --max-time 3 http://127.0.0.1:8000/health; then
-    die "something is already using port 8000, probably 'jarvis serve'. Stop it, then run this again."
+
+port_owner() { lsof -nP -tiTCP:8000 -sTCP:LISTEN 2>/dev/null | head -n 1; }
+pid="$(port_owner || true)"
+if [[ -n "$pid" ]]; then
+    owner="$(ps -o command= -p "$pid" || true)"
+    # Older builds of the app left their server running after they quit.
+    if [[ "$owner" != "$ROOT/.venv/"*" serve "* ]]; then
+        die "another program is using port 8000: $owner (process $pid). Stop it, then run this again."
+    fi
+    say "Stopping the Jarvis server the app left running"
+    kill "$pid"
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        [[ -n "$(port_owner || true)" ]] || break
+        sleep 1
+    done
+    [[ -z "$(port_owner || true)" ]] ||
+        die "the old Jarvis server did not stop. Restart your Mac, then run this again."
 fi
 
 export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"

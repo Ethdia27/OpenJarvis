@@ -28,7 +28,8 @@ go straight to the model, so web search and other tools are not used for them.
 **Spoken answers on macOS** — voice output now works on a Mac with nothing to
 install, through the system's own voices (`tts_backend = "macos_say"`). It is
 tried after Kokoro and before any paid service, and uses the Daniel voice, in
-its enhanced version when that has been downloaded.
+its enhanced version when that has been downloaded. The quick panel closes once
+an answer has been read out, unless you are using it or have a draft to review.
 
 **Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
 app, installs it, and hands over a hosted model and its key. The desktop app can
@@ -90,6 +91,9 @@ stack with `mss`/`Pillow` fallbacks on other platforms. Adds the
 (default `16384`).
 
 ### Fixed
+
+**Quitting the desktop app stops its server** — on macOS and Linux the server
+could keep running after the app quit and hold port 8000.
 
 **`jarvis serve` keeps your OpenRouter model** — a configured OpenRouter model
 missing from the short built-in list was replaced by `openrouter/auto`. It is now
