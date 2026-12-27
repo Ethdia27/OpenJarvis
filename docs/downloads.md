@@ -38,6 +38,19 @@ processing happens on your local machine — the app connects to the backend you
 See the [Code signing policy](code-signing.md) for Windows signing status,
 release approval, and privacy information.
 
+### Build the Mac app yourself
+
+Clone the version you want into `~/OpenJarvis`, then run the script. It needs
+Apple's command line tools and an existing OpenJarvis install, and gets Rust and
+Node.js if they are missing.
+
+```bash
+~/OpenJarvis/scripts/install/mac-app.sh
+```
+
+The app runs its server from that folder, so keep it. An app built this way does
+not update itself: run `git pull` there, then the script again.
+
 ### macOS: "app is damaged" fix
 
 macOS Gatekeeper quarantines apps downloaded from the internet that aren't notarized

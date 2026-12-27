@@ -17,6 +17,18 @@ reads the answer aloud when the question was spoken. Voice needs a working
 speech backend. Asked for an email, Jarvis fills in an editable draft that opens
 in your email app; the panel never sends anything itself.
 
+**Ask about your screen (macOS)** — press the eye button in the quick panel, or
+say something like "what's on my screen?", and Jarvis sends one picture of the
+screen with that question. The picture goes to the selected model's provider, is
+not saved by Jarvis, and is not sent again with later questions. These questions
+go straight to the model, so web search and other tools are not used for them.
+`/v1/chat/completions` accepts the same through a message's `images` list
+(base64), and hosted providers now receive images in their own format.
+
+**Mac app from a checkout** — `scripts/install/mac-app.sh` builds the desktop
+app, installs it, and hands over a hosted model and its key. The desktop app can
+now start with the `cloud` engine without a local endpoint.
+
 **Apple Foundation Models (AFM 3)** — a new in-process `afm` engine drives
 Apple's `apple-fm-sdk` directly, with no HTTP hop and no second process whose
 CPU draw would land inside the same energy measurement window. Install with

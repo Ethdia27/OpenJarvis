@@ -3,8 +3,8 @@ import page from '../../src-tauri/src/overlay.html?raw';
 
 // The desktop panel is one self-contained page, so its helpers are read out of it.
 const source = page.split('// --- text helpers')[1].split('// --- end text helpers')[0];
-const { md, parseDraft, draftToText, mailtoUrl, speakable } = new Function(
-  `//${source}\nreturn { md, parseDraft, draftToText, mailtoUrl, speakable };`,
+const { md, parseDraft, draftToText, mailtoUrl, speakable, asksForScreen } = new Function(
+  `//${source}\nreturn { md, parseDraft, draftToText, mailtoUrl, speakable, asksForScreen };`,
 )();
 
 const reply = 'Here is a draft.\n\n```email\nTo: boss@example.com\nSubject: Out sick today\n\nHi,\n\nI am ill.\n```';
@@ -56,4 +56,16 @@ describe('panel answers', () => {
     expect(speakable('**Knight** to [f6](https://example.com)')).toBe('Knight to f6');
     expect(speakable(reply)).toBe('I drafted that email. Please review it.');
   });
+});
+
+describe('panel screen requests', () => {
+  it.each(['What is on my screen?', 'look at this screen', 'Can you see my screen', 'read the screen to me'])(
+    'sends the screen for "%s"',
+    (text) => expect(asksForScreen(text)).toBe(true),
+  );
+
+  it.each(['How do I clean my screen?', 'Best screen protector?', "Don't look at my screen", 'What time is it?'])(
+    'does not send the screen for "%s"',
+    (text) => expect(asksForScreen(text)).toBe(false),
+  );
 });

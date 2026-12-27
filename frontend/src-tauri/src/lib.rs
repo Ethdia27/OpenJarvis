@@ -128,6 +128,12 @@ struct BootPlan {
 /// omits one (LM Studio is the canonical local server).
 const CUSTOM_FALLBACK_ENGINE: &str = "lmstudio";
 
+/// Whether the source is the `cloud` engine (OpenRouter, OpenAI, and others)
+/// rather than an endpoint with its own host.
+fn uses_hosted_engine(cfg: &InferenceConfig) -> bool {
+    matches!(cfg.kind, SourceKind::Custom) && cfg.engine.as_deref() == Some("cloud")
+}
+
 /// Decide what to launch/pull/serve from the inference config + system RAM.
 /// Pure: no I/O, no spawning.
 fn boot_plan(cfg: &InferenceConfig, ram_gb: f64) -> BootPlan {
@@ -1313,6 +1319,13 @@ async fn boot_backend(backend: SharedBackend, status: SharedStatus) {
             s.model_ready = true;
             s.detail = "Model ready.".into();
         }
+    } else if uses_hosted_engine(&cfg) {
+        // Hosted providers need no local endpoint; `jarvis serve` reaches them
+        // with the saved API key.
+        let mut s = status.lock().await;
+        s.ollama_ready = true;
+        s.model_ready = true;
+        s.detail = "Using a hosted model.".into();
     } else {
         // Custom OpenAI-compatible endpoint: never start Ollama, never download.
         let host = plan
@@ -3104,6 +3117,12 @@ mod native_overlay {
     /// The page's 440px panel plus room for its corners and shadow.
     const PANEL_WIDTH: f64 = 500.0;
 
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
     // CoreGraphics geometry types expected by AppKit.
     #[repr(C)]
     #[derive(Copy, Clone)]
@@ -3249,6 +3268,8 @@ mod native_overlay {
                     if let Ok(s) = std::ffi::CStr::from_ptr(c).to_str() {
                         if s == "hide" {
                             hide();
+                        } else if s == "capture" {
+                            capture();
                         } else if let Some(json) = s.strip_prefix("save:") {
                             save_conversation(json);
                         } else if let Some(dx) = s.strip_prefix("drag:") {
@@ -3472,6 +3493,94 @@ mod native_overlay {
             },
         };
         let _: () = msg_send![panel, setFrame: frame display: YES];
+    }
+
+    /// Take a picture of the screen the panel is on and hand it to the page.
+    /// The panel steps aside first, which also brings the user's own app back
+    /// to the front, so the picture shows what they were looking at.
+    unsafe fn capture() {
+        let ptr = PANEL_PTR.load(Ordering::SeqCst);
+        if ptr == 0 {
+            return;
+        }
+        // Without permission macOS returns a picture with the windows missing.
+        if !CGPreflightScreenCaptureAccess() {
+            CGRequestScreenCaptureAccess();
+            deliver_screen(Err("permission"));
+            return;
+        }
+        let panel = ptr as *mut Object;
+        let mut screen: *mut Object = msg_send![panel, screen];
+        if screen.is_null() {
+            screen = msg_send![class!(NSScreen), mainScreen];
+        }
+        let screens: *mut Object = msg_send![class!(NSScreen), screens];
+        let primary: *mut Object = msg_send![screens, firstObject];
+        if screen.is_null() || primary.is_null() {
+            deliver_screen(Err("failed"));
+            return;
+        }
+        // AppKit counts up from the bottom of the primary screen, while
+        // screencapture counts down from its top.
+        let area: CGRect = msg_send![screen, frame];
+        let base: CGRect = msg_send![primary, frame];
+        let region = format!(
+            "-R{:.0},{:.0},{:.0},{:.0}",
+            area.origin.x,
+            base.size.height - area.origin.y - area.size.height,
+            area.size.width,
+            area.size.height
+        );
+        let frame: CGRect = msg_send![panel, frame];
+        let (left, top) = (frame.origin.x, frame.origin.y + frame.size.height);
+
+        hide();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let picture = take_picture(&region);
+            super::on_main_thread(move || {
+                show();
+                let panel = PANEL_PTR.load(Ordering::SeqCst) as *mut Object;
+                let corner = CGPoint { x: left, y: top };
+                let _: () = msg_send![panel, setFrameTopLeftPoint: corner];
+                deliver_screen(picture.as_deref().ok_or("failed"));
+            });
+        });
+    }
+
+    /// Return the region as a base64 JPEG. The file is deleted straight away.
+    fn take_picture(region: &str) -> Option<String> {
+        use base64::Engine;
+        use std::process::{Command, Stdio};
+
+        let path = std::env::temp_dir().join(format!("jarvis-screen-{}.jpg", std::process::id()));
+        let run = |cmd: &mut Command| {
+            cmd.arg(&path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let taken = run(Command::new("/usr/sbin/screencapture").args(["-x", "-t", "jpg", region]))
+            && run(Command::new("/usr/bin/sips").args(["-Z", "1600"]));
+        let bytes = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        let bytes = bytes.ok().filter(|b| taken && !b.is_empty())?;
+        Some(base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
+
+    unsafe fn deliver_screen(picture: Result<&str, &str>) {
+        let wv = WEBVIEW_PTR.load(Ordering::SeqCst);
+        if wv == 0 {
+            return;
+        }
+        // Base64 and the fixed reasons need no escaping.
+        let js = match picture {
+            Ok(image) => format!("window.jarvisScreen('{image}')"),
+            Err(why) => format!("window.jarvisScreen(null,'{why}')"),
+        };
+        let nil: *mut Object = std::ptr::null_mut();
+        let _: () = msg_send![(wv as *mut Object), evaluateJavaScript: nsstring(&js) completionHandler: nil];
     }
 
     fn finite(s: &str) -> Option<f64> {
@@ -3734,9 +3843,10 @@ mod tests {
         persist_confirmed_inference_config_at, preferred_installed_model, probe_jarvis_health,
         project_root_near_executable, reload_cloud_keys_for_owned_backend_at,
         should_persist_resolved_model, spawn_owned_child, stage_pending_inference_config_at,
-        startup_installed_model, upsert_engine_host, uv_sync_stderr_tail, BackendManager,
-        HealthProbeOutcome, InferenceConfig, InferenceCredentialStore, PendingInferenceRollback,
-        SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND, PENDING_INFERENCE_API_KEY,
+        startup_installed_model, upsert_engine_host, uses_hosted_engine, uv_sync_stderr_tail,
+        BackendManager, HealthProbeOutcome, InferenceConfig, InferenceCredentialStore,
+        PendingInferenceRollback, SetupStatus, SourceKind, DESKTOP_UV_SYNC_COMMAND,
+        PENDING_INFERENCE_API_KEY,
     };
     use std::collections::HashMap;
     use std::path::Path;
@@ -4322,6 +4432,23 @@ mod tests {
         };
         let plan = boot_plan(&cfg, 16.0);
         assert!(plan.engine_host.is_none());
+    }
+
+    #[test]
+    fn boot_plan_hosted_engine_needs_no_host() {
+        let cfg = parse_configured_inference_config(
+            r#"{"kind":"custom","engine":"cloud","model":"openrouter/a/b"}"#,
+        )
+        .unwrap();
+        assert!(cfg.confirmed);
+        assert!(uses_hosted_engine(&cfg));
+        let plan = boot_plan(&cfg, 16.0);
+        assert!(!plan.launch_ollama);
+        assert!(plan.engine_host.is_none());
+        assert_eq!(
+            plan.serve_args[..4],
+            ["--engine", "cloud", "--model", "openrouter/a/b"]
+        );
     }
 
     #[test]

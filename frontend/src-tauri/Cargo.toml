@@ -29,6 +29,7 @@ tokio = { version = "1", features = ["full"] }
 # silently falls back to a non-persistent in-memory mock, so keys would not
 # survive an app restart. Each desktop target opts into its native store.
 [target.'cfg(target_os = "macos")'.dependencies]
+base64 = "0.22"
 objc = "0.2"
 dispatch = "0.2"
 keyring = { version = "3", features = ["apple-native"] }
